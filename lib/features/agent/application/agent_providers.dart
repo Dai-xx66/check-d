@@ -5,6 +5,7 @@ import '../../../app/app_providers.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../data/agent_gateway.dart';
 import '../data/agent_repository.dart';
+import '../domain/agent_behavior.dart';
 import '../domain/agent_models.dart';
 import '../domain/agent_preferences.dart';
 
@@ -54,6 +55,11 @@ final agentWorkspaceProvider = StreamProvider<AgentWorkspace>(
 final agentPreferenceProfileProvider = StreamProvider<AgentPreferenceProfile?>(
   (ref) => ref.watch(agentRepositoryProvider).watchPreferences(),
 );
+
+final agentBehaviorSummaryProvider =
+    StreamProvider.autoDispose<AgentBehaviorSummary>(
+      (ref) => ref.watch(agentRepositoryProvider).watchBehaviorSummary(),
+    );
 
 final agentGatewayProvider = Provider<AgentGateway>((ref) {
   const localUrl = String.fromEnvironment('CHECKD_AGENT_DEV_URL');

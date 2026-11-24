@@ -21,9 +21,11 @@ import '../../statistics/domain/statistics_models.dart';
 import '../../tags/data/tag_repository.dart';
 import '../../tasks/data/task_repository.dart';
 import '../../tasks/domain/task_models.dart';
+import '../domain/agent_behavior.dart';
 import '../domain/agent_models.dart';
 import '../domain/agent_preferences.dart';
 import '../domain/agent_schedule_engine.dart';
+import 'agent_behavior_repository.dart';
 
 /// Account-scoped local workspace and the only writer for agent proposals.
 /// Model text never reaches a SQL statement or a timer/completion writer.
@@ -120,6 +122,14 @@ class AgentRepository {
           ),
         );
       });
+
+  Stream<AgentBehaviorSummary> watchBehaviorSummary() =>
+      AgentBehaviorRepository(
+        database: _database,
+        userId: userId,
+        isCurrentOwner: _isCurrentOwner,
+        clock: _clock,
+      ).watch();
 
   Future<AgentPreferenceProfile?> loadPreferences() async {
     _assertOwner();
