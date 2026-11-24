@@ -16,6 +16,168 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   for (final width in [390.0, 1280.0]) {
     testWidgets(
+      'learning preferences save or cancel through the real editor at $width',
+      (tester) async {
+        final database = AppDatabase.forTesting(NativeDatabase.memory());
+        final repository = _FakeRepository(database);
+        addTearDown(() async {
+          await repository.close();
+          await database.close();
+        });
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 844);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(_host(repository, _FakeGateway()));
+        await tester.pumpAndSettle();
+        if (width < 1000) {
+          await tester.tap(find.text('目标与资料'));
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> tapText(String text) async {
+          final element = find.text(text);
+          await tester.ensureVisible(element);
+          await tester.tap(element);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> enter(String label, String text, {int index = 0}) async {
+          final field = find.widgetWithText(TextFormField, label).at(index);
+          await tester.ensureVisible(field);
+          await tester.enterText(field, text);
+          await tester.pumpAndSettle();
+        }
+
+        expect(find.text('每天偏好时段  未设置'), findsOneWidget);
+        await tapText('编辑偏好');
+        await tapText('添加时段');
+        await enter('开始时间', '09:00');
+        await enter('结束时间', '08:30');
+        await tapText('保存偏好');
+        expect(find.text('须晚于开始时间'), findsOneWidget);
+        expect(await tester.runAsync(repository.loadPreferences), isNull);
+
+        await enter('结束时间', '10:00');
+        await tapText('添加时段');
+        await enter('开始时间', '21:30', index: 1);
+        await enter('结束时间', '24:00', index: 1);
+        await enter('专注时长', '40');
+        await enter('休息间隔', '0');
+        await tapText('保存偏好');
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.textContaining('09:00–10:00、21:30–24:00'), findsOneWidget);
+        expect(find.textContaining('40 分钟'), findsOneWidget);
+        final saved = await tester.runAsync(repository.loadPreferences);
+        expect(saved?.preferredSlots.last.endMinute, 1440);
+        expect(saved?.focusMinutes, 40);
+        expect(saved?.breakMinutes, 0);
+
+        await tapText('编辑偏好');
+        await enter('专注时长', '20');
+        await tapText('取消');
+        expect(
+          (await tester.runAsync(repository.loadPreferences))?.focusMinutes,
+          40,
+        );
+
+        await tapText('编辑偏好');
+        for (var index = 0; index < 2; index++) {
+          final remove = find.byTooltip('移除此时段').first;
+          await tester.ensureVisible(remove);
+          await tester.tap(remove);
+          await tester.pumpAndSettle();
+        }
+        await enter('专注时长', '');
+        await enter('休息间隔', '');
+        await tapText('保存偏好');
+        expect(find.text('每天偏好时段  未设置'), findsOneWidget);
+        expect(await tester.runAsync(repository.loadPreferences), isNull);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(Duration.zero);
+      },
+    );
+  }
+
+  testWidgets(
+    'changing accounts closes the preference editor and hides its draft',
+    (tester) async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final firstAccount = AgentRepository(
+        database: database,
+        userId: 'owner-a',
+      );
+      addTearDown(database.close);
+      await tester.runAsync(
+        () => firstAccount.savePreferences(
+          preferredSlots: const [],
+          focusMinutes: 42,
+          breakMinutes: null,
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            agentOwnerProvider.overrideWith(
+              (ref) => ref.watch(_testOwnerProvider),
+            ),
+            agentOwnerGuardProvider.overrideWith(
+              (ref) =>
+                  (owner) => owner == ref.read(agentOwnerProvider),
+            ),
+            agentRepositoryProvider.overrideWith((ref) {
+              final owner = ref.watch(agentOwnerProvider);
+              return AgentRepository(
+                database: database,
+                userId: owner,
+                isCurrentOwner: () => ref.read(agentOwnerGuardProvider)(owner),
+              );
+            }),
+            agentWorkspaceProvider.overrideWith(
+              (ref) => Stream.value(const AgentWorkspace()),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.build(AppSkin.slate),
+            home: const AgentPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AgentPage)),
+      );
+      await tester.tap(find.text('目标与资料'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('42 分钟'), findsOneWidget);
+      await tester.tap(find.text('编辑偏好'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextFormField, '专注时长'), '70');
+      container.read(_testOwnerProvider.notifier).change('owner-b');
+      await tester.pumpAndSettle();
+      expect(find.byType(AgentPage), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.textContaining('42 分钟'), findsNothing);
+      expect(find.textContaining('70 分钟'), findsNothing);
+      expect(
+        (await tester.runAsync(firstAccount.loadPreferences))?.focusMinutes,
+        42,
+      );
+      expect(
+        await tester.runAsync(
+          container.read(agentRepositoryProvider).loadPreferences,
+        ),
+        isNull,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+    },
+  );
+
+  for (final width in [390.0, 1280.0]) {
+    testWidgets(
       'agent fits original app theme at $width and keeps changes pending',
       (tester) async {
         final database = AppDatabase.forTesting(NativeDatabase.memory());
@@ -52,6 +214,7 @@ void main() {
         expect(find.text('已创建学习事项'), findsOneWidget);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(Duration.zero);
       },
     );
   }
