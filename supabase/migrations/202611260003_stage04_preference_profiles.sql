@@ -57,6 +57,31 @@ begin
   end if;
 end $$;
 
+-- C) 偏好状态（M0 2026-11-29 14:14 冻结口径）：unset / active / cleared
+--    为什么要这一列：只有无记录/有记录两种状态时，「用户主动清空」与「从未设置」无法区分。
+alter table public.preference_profiles
+  add column if not exists status text not null default 'unset';
+
+-- 既有数据映射（不丢数据、不擅自判 cleared）：
+--   有偏好内容 → active；空记录没有清空证据 → 保持 unset。
+update public.preference_profiles
+   set status = 'active'
+ where status = 'unset'
+   and jsonb_array_length(coalesce(preferred_slots, '[]'::jsonb)) > 0;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.preference_profiles'::regclass
+      and conname = 'preference_profiles_status_check'
+  ) then
+    alter table public.preference_profiles
+      add constraint preference_profiles_status_check
+      check (status in ('unset', 'active', 'cleared'));
+  end if;
+end $$;
+
 comment on table public.preference_profiles is
   'Stage 04 module 01 storage contract. Semantics/collection belong to M2.';
 comment on column public.preference_profiles.preferred_slots is
@@ -116,6 +141,7 @@ declare
   v_focus     integer;
   v_break     integer;
   v_source    text;
+  v_status    text;
   v_confirm   boolean;
   v_confirmed_at timestamptz;
   v_slot      jsonb;
@@ -177,6 +203,26 @@ begin
     raise exception using errcode = '22023', message = 'INVALID_SOURCE';
   end if;
 
+  -- E) 偏好生命周期状态（M0 2026-11-29 14:14 冻结）：unset / active / cleared。
+  --    规则：
+  --      · 不传 status → 按 active 处理（正常保存）
+  --      · 传 cleared → 代表「用户主动清空」：保留行以便区分「从未设置」，
+  --        但内容一律清空（slots=[]、focus/break=null）
+  --      · 传 unset → 拒绝。unset 的语义是「没有这一行」，不是可以写进去的值
+  v_status := coalesce(nullif(p_profile->>'status', ''), 'active');
+  if v_status not in ('active', 'cleared') then
+    raise exception using errcode = '22023', message = 'INVALID_STATUS',
+      detail = v_status;
+  end if;
+
+  if v_status = 'cleared' then
+    -- 清空必须真的清空，不能保留旧值：否则「已清空」的行里还躺着偏好，
+    -- 读取方一旦按内容判断就会把 cleared 当 active 用。
+    v_slots := '[]'::jsonb;
+    v_focus := null;
+    v_break := null;
+  end if;
+
   v_confirmed_at := case when v_source = 'explicit' then now() else null end;
 
   -- B) 乐观锁：先按用户加事务级咨询锁，把同一账号的并发写入串行化，
@@ -201,9 +247,9 @@ begin
 
   insert into public.preference_profiles as p (
     user_id, preferred_slots, focus_minutes, break_minutes,
-    source, confirmed_at, schema_version, data_version, updated_at
+    source, confirmed_at, schema_version, data_version, status, updated_at
   ) values (
-    v_user, v_slots, v_focus, v_break, v_source, v_confirmed_at, 1, 1, now()
+    v_user, v_slots, v_focus, v_break, v_source, v_confirmed_at, 1, 1, v_status, now()
   )
   on conflict (user_id) do update set
     preferred_slots = excluded.preferred_slots,
@@ -212,6 +258,7 @@ begin
     source          = excluded.source,
     confirmed_at    = excluded.confirmed_at,
     schema_version  = excluded.schema_version,
+    status          = excluded.status,
     data_version    = p.data_version + 1,
     updated_at      = now()
   returning data_version into v_next;
@@ -222,6 +269,11 @@ begin
     'confirmed_at', v_confirmed_at,
     'schema_version', 1,
     'data_version', v_next,
+    -- 注意两个 status 不是一回事，返回体里必须分开，否则消费端会把「已清空」当「读取成功」：
+    --   status           = 本次写入结果（ok / unconfirmed），与既有契约一致
+    --   preference_status = 偏好生命周期（active / cleared）
+    'status', case when v_source = 'explicit' then 'ok' else 'unconfirmed' end,
+    'preference_status', v_status,
     'saved', true
   );
 end;
@@ -255,15 +307,21 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_user uuid := auth.uid();
-  v_row  record;
+  v_user    uuid := auth.uid();
+  v_row     record;
+  v_s       jsonb;
+  v_usable  jsonb := '[]'::jsonb;
+  v_invalid jsonb := '[]'::jsonb;
+  v_wd      integer;
+  v_start   integer;
+  v_end     integer;
 begin
   if v_user is null then
     raise exception using errcode = '42501', message = 'AUTH_REQUIRED';
   end if;
 
   select preferred_slots, focus_minutes, break_minutes, source,
-         confirmed_at, schema_version, data_version, updated_at
+         confirmed_at, schema_version, data_version, updated_at, status
     into v_row
   from public.preference_profiles
   where user_id = v_user;
@@ -271,7 +329,10 @@ begin
   if not found then
     return jsonb_build_object(
       'status', 'absent',
+      'preference_status', 'unset',
       'preferred_slots', '[]'::jsonb,
+      'usable_slots', '[]'::jsonb,
+      'invalid_slots', '[]'::jsonb,
       'focus_minutes', null,
       'break_minutes', null,
       'source', null,
@@ -281,9 +342,38 @@ begin
     );
   end if;
 
+  -- 历史超范围时段：M0 口径是「原样保留、标记无效、不纳入统计」。
+  -- 所以这里不删不改，只把它们分到 invalid_slots，原值仍在 preferred_slots 里。
+  for v_s in select * from jsonb_array_elements(coalesce(v_row.preferred_slots, '[]'::jsonb)) loop
+    begin
+      if jsonb_typeof(v_s) <> 'object' then
+        raise exception 'not an object';
+      end if;
+      if (v_s ? 'weekday') and jsonb_typeof(v_s->'weekday') = 'null' then
+        v_wd := null;
+      else
+        v_wd := nullif(v_s->>'weekday', '')::integer;
+      end if;
+      v_start := (v_s->>'start_minute')::integer;
+      v_end   := (v_s->>'end_minute')::integer;
+      if (v_wd is not null and (v_wd < 1 or v_wd > 7))
+         or v_start is null or v_start < 0 or v_start > 1439
+         or v_end is null or v_end < 1 or v_end > 1440
+         or v_end <= v_start then
+        raise exception 'out of range';
+      end if;
+      v_usable := v_usable || jsonb_build_array(v_s);
+    exception when others then
+      v_invalid := v_invalid || jsonb_build_array(v_s);
+    end;
+  end loop;
+
   return jsonb_build_object(
     'status', case when v_row.confirmed_at is null then 'unconfirmed' else 'ok' end,
+    'preference_status', v_row.status,
     'preferred_slots', v_row.preferred_slots,
+    'usable_slots', v_usable,
+    'invalid_slots', v_invalid,
     'focus_minutes', v_row.focus_minutes,
     'break_minutes', v_row.break_minutes,
     'source', v_row.source,

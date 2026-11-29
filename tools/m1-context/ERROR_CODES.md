@@ -71,6 +71,7 @@ Python 参考实现抛 `ValueError(code)`；SQL 侧 `raise exception using errco
 | `INVALID_SLOT` | 数组里某一条不是 JSON 对象 | `22023` |
 | `INVALID_SLOT_RANGE` | `weekday` 给了值但不在 1–7、`start_minute` 不在 0–1439、`end_minute` 不在 1–1440、`end_minute <= start_minute`、或 `start_minute`/`end_minute` 缺失。**`weekday` 缺省或为 `null` 合法**（= 每日默认） | `22023` |
 | `INVALID_SOURCE` | `source` 不是 `explicit` / `inferred` | `22023` |
+| `INVALID_STATUS` | 写入时 `status` 不是 `active` / `cleared`（`unset` 也拒——它的语义是「没有这一行」，不是可写的值） | `22023` |
 | `VERSION_CONFLICT` | `p_expected_version` 与当前 `data_version` 不等；`detail` 带**当前真实版本**。首次写入时 `expected_version` 必须为 `null` 或 `0` | `40001` |
 
 `VERSION_CONFLICT` 的 `40001` 是 `serialization_failure`。调用方处置：**不要重试同一个 expected_version**，先 `get_preference_profile()` 重读拿新版本，再基于新数据重新决定是否写。
@@ -83,6 +84,11 @@ Python 参考实现抛 `ValueError(code)`；SQL 侧 `raise exception using errco
 |---|---|
 | `focus_minutes` 不在 5–480、`break_minutes` 不在 0–120 | 表约束 `23514`（`preference_profiles_focus_minutes_check` / `_break_minutes_check`） |
 | `focus_minutes` / `break_minutes` 传了非数字字符串 | PostgreSQL 原始 `22P02`（`invalid_text_representation`），未包自定义码 |
+
+**两个 `status` 不是一回事，别混**（2026-11-29 M0 冻结后新增，最容易踩）：
+- `status`：本次**写入结果**（`ok` / `unconfirmed`）或**读取结果**（`ok` / `unconfirmed` / `absent`）。这是既有字段，语义未变。
+- `preference_status`：偏好**生命周期**（`unset` / `active` / `cleared`）。新字段。
+  无行 = `unset`；用户主动清空 = `cleared`（行保留、内容清空），**不能与「从未设置」混为一谈**。
 
 `CONFIRMATION_REQUIRED` 是**产品约束**而非技术校验：偏好只能由用户确认后写入，不能由模型推断直接落库。`inferred` 写入时 `confirmed_at` 恒为 `null`，消费方不得把未确认行当偏好用。
 

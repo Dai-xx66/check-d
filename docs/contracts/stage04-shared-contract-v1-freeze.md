@@ -283,3 +283,41 @@ select public.upsert_preference_profile(
 | 5 | 普通任务与临时计时分别读取真实计时事实，缺少临时计时时保留未知，见 §4.2 | M2、M3 | 已补充客户端语义，待联合审查 |
 | 6 | 三个 migration 在隔离库或生产库执行（需 M0 定） | M0 | ⬜ 待定；**M3 建议优先隔离库**（正式库已有她写入的 TEST 数据且无 DELETE 权限，叠加 DDL 风险更高） |
 | 7 | §4.1 八种事件与字段组合的期望，确认后是否落为 `CHECK` | M2 | ⬜ 待确认 |
+
+
+## 10. M0 冻结口径补充（2026-11-29 14:14，v1.1）
+
+这一节是 M0 亲自拍的，**优先级高于本文其他条目**，冲突以本节为准。
+
+### 10.1 偏好生命周期 `preference_profiles.status`
+
+| 值 | 含义 | 何时出现 |
+|---|---|---|
+| `unset` | 用户尚未设置 | 无行；或迁移前就有空记录且无清空证据 |
+| `active` | 存在有效偏好 | 用户保存后 |
+| `cleared` | **用户曾主动清空** | 用户主动清空后，行保留、内容清空 |
+
+- 传入 `status` 只接受 `active` / `cleared`；传 `unset` 拒绝（`INVALID_STATUS`）——它的语义是「没有这一行」。
+- `cleared` 必须真清空内容（`slots=[]`、`focus/break=null`），否则读取方按内容判断会把 `cleared` 当 `active`。
+- 迁移映射：`slots` 非空 → `active`；空记录 → `unset`。**不得**把空记录映射成 `cleared`。
+
+### 10.2 两个 `status` 不可混用
+
+| 字段 | 取值 | 含义 |
+|---|---|---|
+| `status` | `ok` / `unconfirmed` / `absent` | 读取或写入的**结果**（既有契约，未变） |
+| `preference_status` | `unset` / `active` / `cleared` | 偏好**生命周期**（新增） |
+
+合用一个键会让「已清空」被消费端当成「读取成功」。
+
+### 10.3 计时 `is_temporary`
+
+`timer_sessions.is_temporary boolean not null default false`；普通计时 false，只有明确创建的临时计时为 true。
+历史记录一律 false，**不按 tag 猜测、不批量改写**。
+
+### 10.4 时长范围与历史异常
+
+合法：`start 0–1439`、`end 1–1440` 且 `end > start`、`focus 5–480`、`break 0–120`。
+
+- 新写入/新修改超范围 → 拒绝，返回可理解的校验错误（`INVALID_SLOT_RANGE` / `CHECK_VIOLATION`），**不静默夹取或截断**。
+- 历史超范围 → 原样保留、不删除、不自动修正；读侧分到 `invalid_slots`，不进 `usable_slots`，**不纳入 P50/P90 统计**（统计口径归 M2）。
