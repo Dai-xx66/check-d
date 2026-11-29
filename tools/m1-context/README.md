@@ -18,6 +18,9 @@
 | `tools/m1-context/preference_profile.py` | 偏好契约的 Python 参考实现（weekday 每日默认 / 版本 CAS / 上限校验） |
 | `tools/m1-context/test_preference_profile.py` | 35 项验收测试 |
 | `tools/m1-context/test_preference_status.py` | 12 项：偏好三态 + 历史超范围时段分组 |
+| `tools/m1-context/CONTEXT_SNAPSHOT_RUNTIME.md` | **给适配层的运行时契约**：字段表、可空性、枚举、三条硬规则、什么会变 |
+| `tools/m1-context/validate_snapshot.py` | 快照 JSON 逐字段校验（退出码 0/1），适配层可直接接 |
+| `tools/m1-context/test_snapshot_contract.py` | 13 项，其中 12 项是「改坏一处必须报错」的反向自检 |
 | `tools/m1-context/test_migration_permissions.py` | 14 项迁移权限静态检查（表级写权限、写策略、DEFINER 加固、含反向自检） |
 | `tools/m1-context/test_semester_and_schedule.py` | 17 项：跨学期课程过滤 + 长期任务排期 |
 | `tools/m1-context/render_week_report.py` | 把快照渲染成一页 HTML 周视图（截图/答辩用，无外部依赖；生成的 .html 不入库） |
