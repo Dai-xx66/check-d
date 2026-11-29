@@ -17,6 +17,8 @@ class AgentPreferredSlot {
   };
 }
 
+enum AgentPreferenceStatus { unset, active, cleared }
+
 /// User preferences and metadata from the server, when available.
 class AgentPreferenceProfile {
   factory AgentPreferenceProfile({
@@ -25,6 +27,7 @@ class AgentPreferenceProfile {
     required int? breakMinutes,
     required DateTime updatedAt,
     DateTime? confirmedAt,
+    AgentPreferenceStatus? status,
   }) {
     final slots = preferredSlots.toList()
       ..sort((a, b) => a.startMinute.compareTo(b.startMinute));
@@ -50,6 +53,12 @@ class AgentPreferenceProfile {
       confirmedAt: confirmedAt?.toUtc(),
       dataVersion: null,
       source: 'explicit',
+      status: _resolveStatus(
+        status,
+        hasValues:
+            slots.isNotEmpty || focusMinutes != null || breakMinutes != null,
+        mayBeCleared: confirmedAt != null,
+      ),
     );
   }
 
@@ -59,6 +68,7 @@ class AgentPreferenceProfile {
     required int? focusMinutes,
     required int? breakMinutes,
     required DateTime updatedAt,
+    bool confirmClear = false,
   }) {
     final slots = List<AgentPreferredSlot>.unmodifiable(preferredSlots);
     _validateSharedLimits(slots, focusMinutes, breakMinutes);
@@ -70,6 +80,12 @@ class AgentPreferenceProfile {
       confirmedAt: null,
       dataVersion: null,
       source: 'explicit',
+      status: _resolveStatus(
+        confirmClear ? AgentPreferenceStatus.cleared : null,
+        hasValues:
+            slots.isNotEmpty || focusMinutes != null || breakMinutes != null,
+        mayBeCleared: confirmClear,
+      ),
     );
   }
 
@@ -81,6 +97,9 @@ class AgentPreferenceProfile {
     required this.confirmedAt,
     required this.dataVersion,
     required this.source,
+    required this.status,
+    this.invalidSlots = const [],
+    this.rawSlots,
   });
 
   static const int currentSchemaVersion = 1;
@@ -92,11 +111,25 @@ class AgentPreferenceProfile {
   final DateTime? confirmedAt;
   final int? dataVersion;
   final String source;
+  final AgentPreferenceStatus status;
+
+  /// Invalid server slots are kept for review until the user removes them.
+  final List<Object?> invalidSlots;
+  final List<Object?>? rawSlots;
 
   int get schemaVersion => currentSchemaVersion;
 
   bool get isEmpty =>
-      preferredSlots.isEmpty && focusMinutes == null && breakMinutes == null;
+      preferredSlots.isEmpty &&
+      invalidSlots.isEmpty &&
+      focusMinutes == null &&
+      breakMinutes == null;
+
+  bool get needsCorrection =>
+      invalidSlots.isNotEmpty ||
+      preferredSlots.length > 32 ||
+      !_isSharedFocus(focusMinutes) ||
+      !_isSharedBreak(breakMinutes);
 
   factory AgentPreferenceProfile.fromJson(Map<String, Object?> json) {
     final schema = json['schema_version'];
@@ -116,6 +149,7 @@ class AgentPreferenceProfile {
       breakMinutes: _readMinutes(json['break_minutes']),
       updatedAt: _readTimestamp(json['updated_at']),
       confirmedAt: _readConfirmation(json['confirmed_at']),
+      status: _readBusinessStatus(json),
     );
   }
 
@@ -150,10 +184,27 @@ class AgentPreferenceProfile {
     if (source == 'inferred' && confirmation != null) {
       throw const FormatException('偏好画像确认状态不一致。');
     }
-    final slots = _readSlots(json['preferred_slots']);
+    final partitions = (
+      json.containsKey('usable_slots'),
+      json.containsKey('invalid_slots'),
+    );
+    if (partitions.$1 != partitions.$2) {
+      throw const FormatException('偏好时段格式无效。');
+    }
+    final rawSlots = _readSlotArray(json['preferred_slots']);
+    final slots = _readSlots(
+      partitions.$1 ? json['usable_slots'] : rawSlots,
+      allowLegacyStrings: partitions.$1,
+    );
+    final invalid = partitions.$2
+        ? _readSlotArray(json['invalid_slots'])
+        : const <Object?>[];
+    if (slots.length + invalid.length != rawSlots.length) {
+      throw const FormatException('偏好时段格式无效。');
+    }
+    slots.forEach(_validateSlot);
     final focus = _readMinutes(json['focus_minutes']);
     final rest = _readMinutes(json['break_minutes']);
-    _validateSharedLimits(slots, focus, rest);
     return AgentPreferenceProfile._(
       preferredSlots: List.unmodifiable(slots),
       focusMinutes: focus,
@@ -162,11 +213,23 @@ class AgentPreferenceProfile {
       confirmedAt: confirmation,
       dataVersion: version,
       source: source as String,
+      status: _resolveStatus(
+        _readBusinessStatus(json),
+        hasValues: rawSlots.isNotEmpty || focus != null || rest != null,
+        mayBeCleared: source == 'explicit' && confirmation != null,
+      ),
+      rawSlots: partitions.$1 ? rawSlots : null,
+      invalidSlots: invalid,
     );
   }
 
   Map<String, Object?> toJson() => {
-    'preferred_slots': preferredSlots.map((slot) => slot.toJson()).toList(),
+    'preferred_slots':
+        rawSlots ?? preferredSlots.map((slot) => slot.toJson()).toList(),
+    if (rawSlots != null) ...{
+      'usable_slots': preferredSlots.map((slot) => slot.toJson()).toList(),
+      'invalid_slots': invalidSlots,
+    },
     'focus_minutes': focusMinutes,
     'break_minutes': breakMinutes,
     'source': source,
@@ -174,14 +237,24 @@ class AgentPreferenceProfile {
     'confirmed_at': confirmedAt?.toIso8601String(),
     'schema_version': schemaVersion,
     'data_version': dataVersion,
+    'preference_status': status.name,
   };
+
+  void validateForWrite() {
+    if (invalidSlots.isNotEmpty) {
+      throw const FormatException('请核对并移除无效偏好时段。');
+    }
+    _validateSharedLimits(preferredSlots, focusMinutes, breakMinutes);
+  }
 
   /// Maps values from an explicit user confirmation to the RPC write body.
   Map<String, Object?> toRpcWriteJson() {
-    if (source != 'explicit' || (dataVersion != null && confirmedAt == null)) {
+    if (source != 'explicit' ||
+        status == AgentPreferenceStatus.unset ||
+        (dataVersion != null && confirmedAt == null)) {
       throw const FormatException('请先确认学习偏好。');
     }
-    _validateSharedLimits(preferredSlots, focusMinutes, breakMinutes);
+    validateForWrite();
     return {
       'preferred_slots': preferredSlots.map((slot) => slot.toJson()).toList(),
       'focus_minutes': focusMinutes,
@@ -192,24 +265,80 @@ class AgentPreferenceProfile {
   }
 }
 
-List<AgentPreferredSlot> _readSlots(Object? values) {
-  if (values is! List) {
+AgentPreferenceStatus? _readBusinessStatus(Map<String, Object?> json) {
+  if (!json.containsKey('preference_status')) return null;
+  return switch (json['preference_status']) {
+    'unset' => AgentPreferenceStatus.unset,
+    'active' => AgentPreferenceStatus.active,
+    'cleared' => AgentPreferenceStatus.cleared,
+    _ => throw const FormatException('偏好画像状态无效。'),
+  };
+}
+
+AgentPreferenceStatus _resolveStatus(
+  AgentPreferenceStatus? status, {
+  required bool hasValues,
+  required bool mayBeCleared,
+}) {
+  if (status == AgentPreferenceStatus.cleared && (hasValues || !mayBeCleared)) {
+    throw const FormatException('偏好画像清空状态不一致。');
+  }
+  return status ??
+      (hasValues ? AgentPreferenceStatus.active : AgentPreferenceStatus.unset);
+}
+
+List<Object?> _readSlotArray(Object? values) {
+  if (values is! List) throw const FormatException('偏好时段格式无效。');
+  return List<Object?>.unmodifiable(values);
+}
+
+List<AgentPreferredSlot> _readSlots(
+  Object? values, {
+  bool allowLegacyStrings = false,
+}) {
+  final slots = <AgentPreferredSlot>[];
+  for (final value in _readSlotArray(values)) {
+    if (value case {'start_minute': final start, 'end_minute': final end}) {
+      final startMinute = _readSlotMinute(
+        start,
+        allowLegacyStrings: allowLegacyStrings,
+      );
+      final endMinute = _readSlotMinute(
+        end,
+        allowLegacyStrings: allowLegacyStrings,
+      );
+      if (startMinute != null && endMinute != null) {
+        slots.add(
+          AgentPreferredSlot(
+            startMinute: startMinute,
+            endMinute: endMinute,
+            weekday: allowLegacyStrings && value['weekday'] == ''
+                ? null
+                : _readSlotMinute(
+                    value['weekday'],
+                    allowLegacyStrings: allowLegacyStrings,
+                  ),
+          ),
+        );
+        continue;
+      }
+    }
     throw const FormatException('偏好时段格式无效。');
   }
-  return [
-    for (final value in values)
-      if (value case {
-        'start_minute': final int start,
-        'end_minute': final int end,
-      })
-        AgentPreferredSlot(
-          startMinute: start,
-          endMinute: end,
-          weekday: _readMinutes(value['weekday']),
-        )
-      else
-        throw const FormatException('偏好时段格式无效。'),
-  ];
+  return slots;
+}
+
+final _legacyInteger = RegExp(r'^[+-]?[0-9]+$');
+
+int? _readSlotMinute(Object? value, {required bool allowLegacyStrings}) {
+  if (allowLegacyStrings && value is String) {
+    final trimmed = value.trim();
+    if (_legacyInteger.hasMatch(trimmed)) {
+      final minute = int.tryParse(trimmed);
+      if (minute != null) return minute;
+    }
+  }
+  return _readMinutes(value);
 }
 
 int? _readMinutes(Object? value) {
@@ -238,13 +367,18 @@ void _validateSharedLimits(
     throw const FormatException('最多可保存 32 个偏好时段。');
   }
   slots.forEach(_validateSlot);
-  if (focusMinutes != null && (focusMinutes < 5 || focusMinutes > 480)) {
-    throw const FormatException('云端专注时长须为 5–480 分钟。');
+  if (!_isSharedFocus(focusMinutes)) {
+    throw const FormatException('专注时长须为 5–480 分钟。');
   }
-  if (breakMinutes != null && (breakMinutes < 0 || breakMinutes > 120)) {
-    throw const FormatException('云端休息间隔须为 0–120 分钟。');
+  if (!_isSharedBreak(breakMinutes)) {
+    throw const FormatException('休息间隔须为 0–120 分钟。');
   }
 }
+
+bool _isSharedFocus(int? minutes) =>
+    minutes == null || (minutes >= 5 && minutes <= 480);
+bool _isSharedBreak(int? minutes) =>
+    minutes == null || (minutes >= 0 && minutes <= 120);
 
 DateTime? _readConfirmation(Object? value) =>
     value == null ? null : _readTimestamp(value, requireOffset: true);

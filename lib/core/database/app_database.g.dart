@@ -3609,6 +3609,21 @@ class $TimerSessionRecordsTable extends TimerSessionRecords
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
+  static const VerificationMeta _isTemporaryMeta = const VerificationMeta(
+    'isTemporary',
+  );
+  @override
+  late final GeneratedColumn<bool> isTemporary = GeneratedColumn<bool>(
+    'is_temporary',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_temporary" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   static const VerificationMeta _stateMeta = const VerificationMeta('state');
   @override
   late final GeneratedColumn<String> state = GeneratedColumn<String>(
@@ -3650,6 +3665,7 @@ class $TimerSessionRecordsTable extends TimerSessionRecords
     logicalDate,
     endedAt,
     durationSeconds,
+    isTemporary,
     state,
     createdAt,
     updatedAt,
@@ -3725,6 +3741,15 @@ class $TimerSessionRecordsTable extends TimerSessionRecords
         ),
       );
     }
+    if (data.containsKey('is_temporary')) {
+      context.handle(
+        _isTemporaryMeta,
+        isTemporary.isAcceptableOrUnknown(
+          data['is_temporary']!,
+          _isTemporaryMeta,
+        ),
+      );
+    }
     if (data.containsKey('state')) {
       context.handle(
         _stateMeta,
@@ -3790,6 +3815,10 @@ class $TimerSessionRecordsTable extends TimerSessionRecords
         DriftSqlType.int,
         data['${effectivePrefix}duration_seconds'],
       )!,
+      isTemporary: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_temporary'],
+      )!,
       state: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}state'],
@@ -3821,6 +3850,7 @@ class TimerSessionRecord extends DataClass
   final String? logicalDate;
   final DateTime? endedAt;
   final int durationSeconds;
+  final bool isTemporary;
   final String state;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -3833,6 +3863,7 @@ class TimerSessionRecord extends DataClass
     this.logicalDate,
     this.endedAt,
     required this.durationSeconds,
+    required this.isTemporary,
     required this.state,
     required this.createdAt,
     required this.updatedAt,
@@ -3854,6 +3885,7 @@ class TimerSessionRecord extends DataClass
       map['ended_at'] = Variable<DateTime>(endedAt);
     }
     map['duration_seconds'] = Variable<int>(durationSeconds);
+    map['is_temporary'] = Variable<bool>(isTemporary);
     map['state'] = Variable<String>(state);
     map['created_at'] = Variable<DateTime>(createdAt);
     map['updated_at'] = Variable<DateTime>(updatedAt);
@@ -3876,6 +3908,7 @@ class TimerSessionRecord extends DataClass
           ? const Value.absent()
           : Value(endedAt),
       durationSeconds: Value(durationSeconds),
+      isTemporary: Value(isTemporary),
       state: Value(state),
       createdAt: Value(createdAt),
       updatedAt: Value(updatedAt),
@@ -3896,6 +3929,7 @@ class TimerSessionRecord extends DataClass
       logicalDate: serializer.fromJson<String?>(json['logicalDate']),
       endedAt: serializer.fromJson<DateTime?>(json['endedAt']),
       durationSeconds: serializer.fromJson<int>(json['durationSeconds']),
+      isTemporary: serializer.fromJson<bool>(json['isTemporary']),
       state: serializer.fromJson<String>(json['state']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
@@ -3913,6 +3947,7 @@ class TimerSessionRecord extends DataClass
       'logicalDate': serializer.toJson<String?>(logicalDate),
       'endedAt': serializer.toJson<DateTime?>(endedAt),
       'durationSeconds': serializer.toJson<int>(durationSeconds),
+      'isTemporary': serializer.toJson<bool>(isTemporary),
       'state': serializer.toJson<String>(state),
       'createdAt': serializer.toJson<DateTime>(createdAt),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
@@ -3928,6 +3963,7 @@ class TimerSessionRecord extends DataClass
     Value<String?> logicalDate = const Value.absent(),
     Value<DateTime?> endedAt = const Value.absent(),
     int? durationSeconds,
+    bool? isTemporary,
     String? state,
     DateTime? createdAt,
     DateTime? updatedAt,
@@ -3940,6 +3976,7 @@ class TimerSessionRecord extends DataClass
     logicalDate: logicalDate.present ? logicalDate.value : this.logicalDate,
     endedAt: endedAt.present ? endedAt.value : this.endedAt,
     durationSeconds: durationSeconds ?? this.durationSeconds,
+    isTemporary: isTemporary ?? this.isTemporary,
     state: state ?? this.state,
     createdAt: createdAt ?? this.createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
@@ -3958,6 +3995,9 @@ class TimerSessionRecord extends DataClass
       durationSeconds: data.durationSeconds.present
           ? data.durationSeconds.value
           : this.durationSeconds,
+      isTemporary: data.isTemporary.present
+          ? data.isTemporary.value
+          : this.isTemporary,
       state: data.state.present ? data.state.value : this.state,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
@@ -3975,6 +4015,7 @@ class TimerSessionRecord extends DataClass
           ..write('logicalDate: $logicalDate, ')
           ..write('endedAt: $endedAt, ')
           ..write('durationSeconds: $durationSeconds, ')
+          ..write('isTemporary: $isTemporary, ')
           ..write('state: $state, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt')
@@ -3992,6 +4033,7 @@ class TimerSessionRecord extends DataClass
     logicalDate,
     endedAt,
     durationSeconds,
+    isTemporary,
     state,
     createdAt,
     updatedAt,
@@ -4008,6 +4050,7 @@ class TimerSessionRecord extends DataClass
           other.logicalDate == this.logicalDate &&
           other.endedAt == this.endedAt &&
           other.durationSeconds == this.durationSeconds &&
+          other.isTemporary == this.isTemporary &&
           other.state == this.state &&
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt);
@@ -4022,6 +4065,7 @@ class TimerSessionRecordsCompanion extends UpdateCompanion<TimerSessionRecord> {
   final Value<String?> logicalDate;
   final Value<DateTime?> endedAt;
   final Value<int> durationSeconds;
+  final Value<bool> isTemporary;
   final Value<String> state;
   final Value<DateTime> createdAt;
   final Value<DateTime> updatedAt;
@@ -4035,6 +4079,7 @@ class TimerSessionRecordsCompanion extends UpdateCompanion<TimerSessionRecord> {
     this.logicalDate = const Value.absent(),
     this.endedAt = const Value.absent(),
     this.durationSeconds = const Value.absent(),
+    this.isTemporary = const Value.absent(),
     this.state = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
@@ -4049,6 +4094,7 @@ class TimerSessionRecordsCompanion extends UpdateCompanion<TimerSessionRecord> {
     this.logicalDate = const Value.absent(),
     this.endedAt = const Value.absent(),
     this.durationSeconds = const Value.absent(),
+    this.isTemporary = const Value.absent(),
     required String state,
     required DateTime createdAt,
     required DateTime updatedAt,
@@ -4069,6 +4115,7 @@ class TimerSessionRecordsCompanion extends UpdateCompanion<TimerSessionRecord> {
     Expression<String>? logicalDate,
     Expression<DateTime>? endedAt,
     Expression<int>? durationSeconds,
+    Expression<bool>? isTemporary,
     Expression<String>? state,
     Expression<DateTime>? createdAt,
     Expression<DateTime>? updatedAt,
@@ -4083,6 +4130,7 @@ class TimerSessionRecordsCompanion extends UpdateCompanion<TimerSessionRecord> {
       if (logicalDate != null) 'logical_date': logicalDate,
       if (endedAt != null) 'ended_at': endedAt,
       if (durationSeconds != null) 'duration_seconds': durationSeconds,
+      if (isTemporary != null) 'is_temporary': isTemporary,
       if (state != null) 'state': state,
       if (createdAt != null) 'created_at': createdAt,
       if (updatedAt != null) 'updated_at': updatedAt,
@@ -4099,6 +4147,7 @@ class TimerSessionRecordsCompanion extends UpdateCompanion<TimerSessionRecord> {
     Value<String?>? logicalDate,
     Value<DateTime?>? endedAt,
     Value<int>? durationSeconds,
+    Value<bool>? isTemporary,
     Value<String>? state,
     Value<DateTime>? createdAt,
     Value<DateTime>? updatedAt,
@@ -4113,6 +4162,7 @@ class TimerSessionRecordsCompanion extends UpdateCompanion<TimerSessionRecord> {
       logicalDate: logicalDate ?? this.logicalDate,
       endedAt: endedAt ?? this.endedAt,
       durationSeconds: durationSeconds ?? this.durationSeconds,
+      isTemporary: isTemporary ?? this.isTemporary,
       state: state ?? this.state,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -4147,6 +4197,9 @@ class TimerSessionRecordsCompanion extends UpdateCompanion<TimerSessionRecord> {
     if (durationSeconds.present) {
       map['duration_seconds'] = Variable<int>(durationSeconds.value);
     }
+    if (isTemporary.present) {
+      map['is_temporary'] = Variable<bool>(isTemporary.value);
+    }
     if (state.present) {
       map['state'] = Variable<String>(state.value);
     }
@@ -4173,6 +4226,7 @@ class TimerSessionRecordsCompanion extends UpdateCompanion<TimerSessionRecord> {
           ..write('logicalDate: $logicalDate, ')
           ..write('endedAt: $endedAt, ')
           ..write('durationSeconds: $durationSeconds, ')
+          ..write('isTemporary: $isTemporary, ')
           ..write('state: $state, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
@@ -5357,7 +5411,7 @@ class $SyncDeviceStatesTable extends SyncDeviceStates
     false,
     type: DriftSqlType.int,
     requiredDuringInsert: false,
-    defaultValue: const Constant(0),
+    defaultValue: const Constant(-1),
   );
   static const VerificationMeta _updatedAtMeta = const VerificationMeta(
     'updatedAt',
@@ -19434,6 +19488,7 @@ typedef $$TimerSessionRecordsTableCreateCompanionBuilder =
       Value<String?> logicalDate,
       Value<DateTime?> endedAt,
       Value<int> durationSeconds,
+      Value<bool> isTemporary,
       required String state,
       required DateTime createdAt,
       required DateTime updatedAt,
@@ -19449,6 +19504,7 @@ typedef $$TimerSessionRecordsTableUpdateCompanionBuilder =
       Value<String?> logicalDate,
       Value<DateTime?> endedAt,
       Value<int> durationSeconds,
+      Value<bool> isTemporary,
       Value<String> state,
       Value<DateTime> createdAt,
       Value<DateTime> updatedAt,
@@ -19527,6 +19583,11 @@ class $$TimerSessionRecordsTableFilterComposer
 
   ColumnFilters<int> get durationSeconds => $composableBuilder(
     column: $table.durationSeconds,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isTemporary => $composableBuilder(
+    column: $table.isTemporary,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -19613,6 +19674,11 @@ class $$TimerSessionRecordsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get isTemporary => $composableBuilder(
+    column: $table.isTemporary,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get state => $composableBuilder(
     column: $table.state,
     builder: (column) => ColumnOrderings(column),
@@ -19683,6 +19749,11 @@ class $$TimerSessionRecordsTableAnnotationComposer
 
   GeneratedColumn<int> get durationSeconds => $composableBuilder(
     column: $table.durationSeconds,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get isTemporary => $composableBuilder(
+    column: $table.isTemporary,
     builder: (column) => column,
   );
 
@@ -19763,6 +19834,7 @@ class $$TimerSessionRecordsTableTableManager
                 Value<String?> logicalDate = const Value.absent(),
                 Value<DateTime?> endedAt = const Value.absent(),
                 Value<int> durationSeconds = const Value.absent(),
+                Value<bool> isTemporary = const Value.absent(),
                 Value<String> state = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime> updatedAt = const Value.absent(),
@@ -19776,6 +19848,7 @@ class $$TimerSessionRecordsTableTableManager
                 logicalDate: logicalDate,
                 endedAt: endedAt,
                 durationSeconds: durationSeconds,
+                isTemporary: isTemporary,
                 state: state,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
@@ -19791,6 +19864,7 @@ class $$TimerSessionRecordsTableTableManager
                 Value<String?> logicalDate = const Value.absent(),
                 Value<DateTime?> endedAt = const Value.absent(),
                 Value<int> durationSeconds = const Value.absent(),
+                Value<bool> isTemporary = const Value.absent(),
                 required String state,
                 required DateTime createdAt,
                 required DateTime updatedAt,
@@ -19804,6 +19878,7 @@ class $$TimerSessionRecordsTableTableManager
                 logicalDate: logicalDate,
                 endedAt: endedAt,
                 durationSeconds: durationSeconds,
+                isTemporary: isTemporary,
                 state: state,
                 createdAt: createdAt,
                 updatedAt: updatedAt,

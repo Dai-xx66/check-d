@@ -170,7 +170,7 @@ class StatisticsRepository {
           sessions: sessions
               .map(
                 (s) => TimeEntry(
-                  taskId: s.taskId,
+                  taskId: s.isTemporary ? null : s.taskId,
                   tagId: s.tagId,
                   start: s.startedAt.toLocal(),
                   end: s.endedAt?.toLocal(),

@@ -50,6 +50,10 @@ class AgentPreferencesCard extends ConsumerWidget {
                     ? '云端偏好待确认，请核对后保存。'
                     : '云端偏好',
               ),
+            if (data.profile?.status == AgentPreferenceStatus.cleared)
+              const Text('学习偏好已清空'),
+            if (data.profile?.needsCorrection == true)
+              const Text('旧偏好已保留，部分内容需要修改后才能重新保存。'),
             Text(
               '${_slotsTitle(data.profile?.preferredSlots)}  ${_slotsLabel(data.profile?.preferredSlots)}',
             ),
@@ -119,7 +123,7 @@ class AgentPreferencesCard extends ConsumerWidget {
         owner: owner,
         profile: data.profile,
         rpc: rpc,
-        expectedVersion: data.snapshot?.dataVersion,
+        snapshot: data.snapshot,
       ),
     );
     if (context.mounted &&
@@ -137,13 +141,13 @@ class _PreferenceDialog extends ConsumerStatefulWidget {
     required this.owner,
     required this.profile,
     this.rpc,
-    this.expectedVersion,
+    this.snapshot,
   });
 
   final String owner;
   final AgentPreferenceProfile? profile;
   final AgentPreferenceRpc? rpc;
-  final int? expectedVersion;
+  final AgentPreferenceSnapshot? snapshot;
 
   @override
   ConsumerState<_PreferenceDialog> createState() => _PreferenceDialogState();
@@ -164,8 +168,10 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
   bool _saving = false;
   bool _confirmingClear = false;
   bool _needsReload = false;
+  bool _removeInvalidSlots = false;
   String? _error;
   bool get _cloud => widget.rpc != null;
+  int get _invalidSlotCount => widget.profile?.invalidSlots.length ?? 0;
 
   @override
   Widget build(BuildContext context) {
@@ -175,7 +181,7 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
     if (_confirmingClear) {
       return AlertDialog(
         title: const Text('清空学习偏好？'),
-        content: const Text('偏好时段、专注时长和休息间隔将恢复为未设置。'),
+        content: const Text('将移除全部偏好时段、专注时长和休息间隔，并记录为已清空。'),
         actions: [
           TextButton(
             onPressed: _saving
@@ -209,6 +215,17 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
               const SizedBox(height: 4),
               const Text('用 24 小时格式填写，结束时间可填 24:00。'),
               const SizedBox(height: 12),
+              if (_invalidSlotCount != 0)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('移除 $_invalidSlotCount 条无效的旧偏好时段'),
+                  value: _removeInvalidSlots,
+                  onChanged: _saving
+                      ? null
+                      : (value) => setState(
+                          () => _removeInvalidSlots = value ?? false,
+                        ),
+                ),
               for (final slot in _slots) _slotFields(slot),
               Align(
                 alignment: Alignment.centerLeft,
@@ -230,11 +247,8 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
                       value: _focus,
                       duration: true,
                       onChanged: (value) => _focus = value,
-                      validator: (value) => _durationError(
-                        value,
-                        min: _cloud ? 5 : 1,
-                        max: _cloud ? 480 : 1440,
-                      ),
+                      validator: (value) =>
+                          _durationError(value, min: 5, max: 480),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -244,11 +258,8 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
                       value: _break,
                       duration: true,
                       onChanged: (value) => _break = value,
-                      validator: (value) => _durationError(
-                        value,
-                        min: 0,
-                        max: _cloud ? 120 : 1440,
-                      ),
+                      validator: (value) =>
+                          _durationError(value, min: 0, max: 120),
                     ),
                   ),
                 ],
@@ -391,12 +402,16 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
     ];
     final focus = int.tryParse(_focus.trim());
     final rest = int.tryParse(_break.trim());
-    if (!confirmClear &&
-        widget.profile?.isEmpty == false &&
-        slots.isEmpty &&
-        focus == null &&
-        rest == null) {
-      setState(() => _confirmingClear = true);
+    if (!confirmClear && slots.isEmpty && focus == null && rest == null) {
+      if (widget.profile?.isEmpty == false) {
+        setState(() => _confirmingClear = true);
+      } else {
+        _close();
+      }
+      return;
+    }
+    if (!confirmClear && _invalidSlotCount != 0 && !_removeInvalidSlots) {
+      setState(() => _error = '请核对是否移除无效的旧偏好时段，再保存。');
       return;
     }
     setState(() {
@@ -411,8 +426,10 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
             focusMinutes: focus,
             breakMinutes: rest,
             updatedAt: DateTime.now(),
+            confirmClear: confirmClear,
           ),
-          expectedVersion: widget.expectedVersion!,
+          expectedVersion: widget.snapshot!.dataVersion,
+          baseline: widget.snapshot,
         );
         if (mounted && ref.read(agentOwnerGuardProvider)(widget.owner)) {
           ref.invalidate(agentCloudPreferenceProvider);
@@ -424,6 +441,7 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
               preferredSlots: slots,
               focusMinutes: focus,
               breakMinutes: rest,
+              confirmClear: confirmClear,
             );
       }
       if (mounted && ref.read(agentOwnerGuardProvider)(widget.owner)) {

@@ -13,11 +13,16 @@ class AgentPreferenceSnapshot {
     required this.status,
     required this.dataVersion,
     this.profile,
+    this.supportsBusinessStatus = false,
   });
 
   final AgentPreferenceSnapshotStatus status;
   final int dataVersion;
   final AgentPreferenceProfile? profile;
+  final bool supportsBusinessStatus;
+
+  AgentPreferenceStatus get preferenceStatus =>
+      profile?.status ?? AgentPreferenceStatus.unset;
 }
 
 class AgentPreferenceReceipt {
@@ -26,12 +31,14 @@ class AgentPreferenceReceipt {
     required this.dataVersion,
     required this.schemaVersion,
     required this.confirmedAt,
+    required this.preferenceStatus,
   });
 
   final String userId;
   final int dataVersion;
   final int schemaVersion;
   final DateTime confirmedAt;
+  final AgentPreferenceStatus preferenceStatus;
 }
 
 class AgentPreferenceConflict extends AgentException {
@@ -120,7 +127,9 @@ class AgentPreferenceRpc {
     switch (value['status']) {
       case 'absent':
         final slots = value['preferred_slots'];
+        final supportsBusinessStatus = value.containsKey('preference_status');
         if (version != 0 ||
+            (supportsBusinessStatus && value['preference_status'] != 'unset') ||
             source != null ||
             confirmedAt != null ||
             value['focus_minutes'] != null ||
@@ -128,9 +137,10 @@ class AgentPreferenceRpc {
             (slots != null && (slots is! List || slots.isNotEmpty))) {
           throw _invalidSnapshot;
         }
-        return const AgentPreferenceSnapshot._(
+        return AgentPreferenceSnapshot._(
           status: AgentPreferenceSnapshotStatus.absent,
           dataVersion: 0,
+          supportsBusinessStatus: supportsBusinessStatus,
         );
       case 'unconfirmed':
         if (confirmedAt != null ||
@@ -159,6 +169,7 @@ class AgentPreferenceRpc {
         status: status,
         dataVersion: version,
         profile: AgentPreferenceProfile.fromRpc(value),
+        supportsBusinessStatus: value.containsKey('preference_status'),
       );
     } catch (_) {
       throw _invalidSnapshot;
@@ -169,6 +180,7 @@ class AgentPreferenceRpc {
   Future<AgentPreferenceReceipt> save(
     AgentPreferenceProfile profile, {
     required int expectedVersion,
+    AgentPreferenceSnapshot? baseline,
   }) async {
     _requireOwner();
     if (expectedVersion < 0 || expectedVersion >= _maximumDataVersion) {
@@ -186,6 +198,19 @@ class AgentPreferenceRpc {
         code: 'invalid_preference_input',
       );
     }
+    final clearing = profile.status == AgentPreferenceStatus.cleared;
+    final snapshot = baseline ?? (clearing ? await read() : null);
+    if (snapshot != null && snapshot.dataVersion != expectedVersion) {
+      throw AgentPreferenceConflict(snapshot);
+    }
+    final supportsBusinessStatus = snapshot?.supportsBusinessStatus ?? false;
+    if (clearing && !supportsBusinessStatus) {
+      throw const AgentException(
+        '当前云端版本暂不支持确认清空学习偏好。',
+        code: 'preference_status_unsupported',
+      );
+    }
+    if (supportsBusinessStatus) profileJson['status'] = profile.status.name;
     final Object? value;
     try {
       value = await _invoke('upsert_preference_profile', {
@@ -206,7 +231,9 @@ class AgentPreferenceRpc {
         value['schema_version'] is! int ||
         value['schema_version'] != _schemaVersion ||
         value['data_version'] is! int ||
-        value['data_version'] != expectedVersion + 1) {
+        value['data_version'] != expectedVersion + 1 ||
+        ((supportsBusinessStatus || value.containsKey('preference_status')) &&
+            value['preference_status'] != profile.status.name)) {
       throw _invalidReceipt;
     }
     final confirmedAt = _parseTimestamp(value['confirmed_at']);
@@ -216,6 +243,7 @@ class AgentPreferenceRpc {
       schemaVersion: _schemaVersion,
       dataVersion: expectedVersion + 1,
       confirmedAt: confirmedAt,
+      preferenceStatus: profile.status,
     );
   }
 

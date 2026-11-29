@@ -8,6 +8,7 @@ import 'package:check_d/features/agent/data/agent_gateway.dart';
 import 'package:check_d/features/agent/data/agent_preference_rpc.dart';
 import 'package:check_d/features/agent/data/agent_repository.dart';
 import 'package:check_d/features/agent/domain/agent_models.dart';
+import 'package:check_d/features/agent/domain/agent_preferences.dart';
 import 'package:check_d/features/agent/presentation/agent_page.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -104,7 +105,10 @@ void main() {
         await tapText('保存偏好');
         await tapText('确认清空');
         expect(find.text('每天偏好时段  未设置'), findsOneWidget);
-        expect(await tester.runAsync(repository.loadPreferences), isNull);
+        expect(find.text('学习偏好已清空'), findsOneWidget);
+        final cleared = await tester.runAsync(repository.loadPreferences);
+        expect(cleared?.status, AgentPreferenceStatus.cleared);
+        expect(cleared?.isEmpty, isTrue);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(Duration.zero);
@@ -128,6 +132,7 @@ void main() {
 
       const stamp = '2026-11-28T08:30:00Z';
       var version = 1;
+      var preferenceStatus = 'active';
       var stored = <String, Object?>{
         'preferred_slots': [
           {'weekday': 1, 'start_minute': 540, 'end_minute': 600},
@@ -147,6 +152,7 @@ void main() {
             return {
               ...stored,
               'status': 'ok',
+              'preference_status': preferenceStatus,
               'schema_version': 1,
               'data_version': version,
               'confirmed_at': stamp,
@@ -162,6 +168,7 @@ void main() {
           }
           stored = Map<String, Object?>.from(arguments['p_profile']! as Map)
             ..remove('confirm');
+          preferenceStatus = stored.remove('status')! as String;
           return {
             'saved': true,
             'user_id': 'owner-a',
@@ -169,6 +176,7 @@ void main() {
             'data_version': ++version,
             'schema_version': 1,
             'confirmed_at': stamp,
+            'preference_status': preferenceStatus,
           };
         },
       );
@@ -239,6 +247,7 @@ void main() {
         'break_minutes': 0,
         'source': 'explicit',
         'confirm': true,
+        'status': 'active',
       });
 
       await tapText('编辑偏好');
@@ -253,6 +262,7 @@ void main() {
       await tapText('保存偏好');
       await tapText('确认清空');
       expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('学习偏好已清空'), findsOneWidget);
       expect(writes.map((write) => write['p_expected_version']), [1, 2, 3]);
       expect(writes.last['p_profile'], {
         'preferred_slots': <Object?>[],
@@ -260,6 +270,7 @@ void main() {
         'break_minutes': null,
         'source': 'explicit',
         'confirm': true,
+        'status': 'cleared',
       });
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());

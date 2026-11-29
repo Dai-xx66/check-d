@@ -120,7 +120,9 @@ class AgentBehaviorRepository {
             AgentBehaviorFact(
               id: 'task:${row.id}',
               kind: AgentBehaviorFactKind.focus,
-              category: category,
+              category: row.isTemporary
+                  ? AgentBehaviorCategory.adHoc
+                  : category,
               occurredAt: row.startedAt,
               durationSeconds: row.durationSeconds,
             ),

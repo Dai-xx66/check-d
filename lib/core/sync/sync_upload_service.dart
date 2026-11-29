@@ -950,6 +950,7 @@ class SyncUploadExecutor {
           'logical_date': row.logicalDate,
           'ended_at': _isoOrNull(row.endedAt),
           'duration_seconds': row.durationSeconds,
+          if (row.isTemporary) 'is_temporary': true,
           'state': row.state,
           'created_at': _iso(row.createdAt),
           'updated_at': _iso(row.updatedAt),

@@ -163,6 +163,7 @@ class AgentRepository {
     required List<AgentPreferredSlot> preferredSlots,
     int? focusMinutes,
     int? breakMinutes,
+    bool confirmClear = false,
   }) async {
     _assertOwner();
     final AgentPreferenceProfile profile;
@@ -174,29 +175,26 @@ class AgentRepository {
         breakMinutes: breakMinutes,
         updatedAt: confirmedAt,
         confirmedAt: confirmedAt,
+        status: confirmClear ? AgentPreferenceStatus.cleared : null,
       );
+      profile.validateForWrite();
     } on FormatException catch (error) {
       throw AgentException(error.message, code: 'invalid_preferences');
     }
+    if (profile.status == AgentPreferenceStatus.unset) return loadPreferences();
     // Use a single atomic statement so the web VFS flushes this write.
     _assertOwner();
-    if (profile.isEmpty) {
-      await (_database.delete(
-        _database.appSettings,
-      )..where((row) => row.key.equals(_preferencesKey))).go();
-    } else {
-      await _database
-          .into(_database.appSettings)
-          .insertOnConflictUpdate(
-            AppSettingsCompanion.insert(
-              key: _preferencesKey,
-              value: jsonEncode(profile.toJson()),
-              updatedAt: profile.updatedAt,
-            ),
-          );
-    }
+    await _database
+        .into(_database.appSettings)
+        .insertOnConflictUpdate(
+          AppSettingsCompanion.insert(
+            key: _preferencesKey,
+            value: jsonEncode(profile.toJson()),
+            updatedAt: profile.updatedAt,
+          ),
+        );
     _assertOwner();
-    return profile.isEmpty ? null : profile;
+    return profile;
   }
 
   Future<void> appendMessage(AgentChatMessage message) =>

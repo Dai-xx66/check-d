@@ -52,6 +52,7 @@ void main() {
       final initial = await a.read();
       expect(initial.status, AgentPreferenceSnapshotStatus.absent);
       expect(initial.dataVersion, 0);
+      expect(initial.preferenceStatus, AgentPreferenceStatus.unset);
 
       final confirmed = AgentPreferenceProfile(
         preferredSlots: const [
@@ -66,24 +67,24 @@ void main() {
       final receipt = await a.save(
         confirmed,
         expectedVersion: initial.dataVersion,
+        baseline: initial,
       );
       expect(receipt.userId == ownerA, isTrue);
       expect(receipt.dataVersion, 1);
       expect(receipt.schemaVersion, 1);
       final stored = await a.read();
       expect(stored.status, AgentPreferenceSnapshotStatus.ok);
+      expect(stored.preferenceStatus, AgentPreferenceStatus.active);
       expect(stored.profile?.breakMinutes, 0);
       expect(stored.profile?.preferredSlots.first.weekday, 2);
       expect(stored.profile?.confirmedAt, receipt.confirmedAt);
 
-      final clear = AgentPreferenceProfile(
-        preferredSlots: const [],
-        focusMinutes: null,
-        breakMinutes: null,
-        updatedAt: DateTime.now().toUtc(),
-      );
       try {
-        await a.save(clear, expectedVersion: initial.dataVersion);
+        await a.save(
+          confirmed,
+          expectedVersion: initial.dataVersion,
+          baseline: initial,
+        );
         fail('stale write unexpectedly succeeded');
       } on AgentPreferenceConflict catch (conflict) {
         expect(conflict.latest.status, AgentPreferenceSnapshotStatus.ok);
@@ -104,13 +105,37 @@ void main() {
           ),
         ),
       );
+      final clear = AgentPreferenceProfile.cloudDraft(
+        preferredSlots: const [],
+        focusMinutes: null,
+        breakMinutes: null,
+        updatedAt: DateTime.now().toUtc(),
+        confirmClear: true,
+      );
+      if (!stored.supportsBusinessStatus) {
+        await expectLater(
+          a.save(clear, expectedVersion: stored.dataVersion, baseline: stored),
+          throwsA(
+            isA<AgentException>().having(
+              (error) => error.code,
+              'code',
+              'preference_status_unsupported',
+            ),
+          ),
+        );
+        expect((await a.read()).profile?.focusMinutes, 25);
+        return;
+      }
       final clearReceipt = await a.save(
         clear,
         expectedVersion: stored.dataVersion,
+        baseline: stored,
       );
       expect(clearReceipt.dataVersion, 2);
+      expect(clearReceipt.preferenceStatus, AgentPreferenceStatus.cleared);
       final cleared = await a.read();
       expect(cleared.status, AgentPreferenceSnapshotStatus.ok);
+      expect(cleared.preferenceStatus, AgentPreferenceStatus.cleared);
       expect(cleared.dataVersion, 2);
       expect(cleared.profile?.isEmpty, isTrue);
       expect((await b.read()).status, AgentPreferenceSnapshotStatus.absent);

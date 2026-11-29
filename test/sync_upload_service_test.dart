@@ -478,8 +478,48 @@ void main() {
     );
     expect(runningSessions, hasLength(2));
     expect(
+      runningSessions.every(
+        (write) => !write.values.containsKey('is_temporary'),
+      ),
+      isTrue,
+    );
+    expect(
       runningSessions.map((write) => write.values['task_id']),
       containsAll(<String>[first, second]),
+    );
+  });
+
+  test('upload preserves an explicitly marked temporary session', () async {
+    final taskId = await tasks.saveRecurringTask(_timedDraft('测试任务'));
+    final startedAt = DateTime.utc(2026, 9, 10, 8);
+    await database
+        .into(database.timerSessionRecords)
+        .insert(
+          TimerSessionRecordsCompanion.insert(
+            id: 'explicit-temp',
+            taskId: taskId,
+            userId: userId,
+            startedAt: startedAt,
+            endedAt: Value(startedAt.add(const Duration(minutes: 5))),
+            durationSeconds: const Value(300),
+            isTemporary: const Value(true),
+            state: 'finished',
+            createdAt: startedAt,
+            updatedAt: startedAt,
+          ),
+        );
+    await queue.enqueue(
+      entityType: 'timer_sessions',
+      entityId: 'explicit-temp',
+      operation: SyncOperationType.upsert,
+      payload: const {},
+      userId: userId,
+    );
+
+    expect((await executor.flush()).failed, 0);
+    expect(
+      remote.value('timer_sessions', 'explicit-temp')?['is_temporary'],
+      isTrue,
     );
   });
 

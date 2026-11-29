@@ -113,6 +113,7 @@ class TimerSessionRecords extends Table {
   TextColumn get logicalDate => text().nullable()();
   DateTimeColumn get endedAt => dateTime().nullable()();
   IntColumn get durationSeconds => integer().withDefault(const Constant(0))();
+  BoolColumn get isTemporary => boolean().withDefault(const Constant(false))();
   TextColumn get state => text()();
   DateTimeColumn get createdAt => dateTime()();
   DateTimeColumn get updatedAt => dateTime()();
@@ -496,7 +497,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 21;
+  int get schemaVersion => 22;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -816,6 +817,14 @@ class AppDatabase extends _$AppDatabase {
             oneTimeReminderRecords.dueAt,
           );
         }
+      }
+      if (from < 22 &&
+          await hasTable('timer_session_records') &&
+          !await hasColumn('timer_session_records', 'is_temporary')) {
+        await migrator.addColumn(
+          timerSessionRecords,
+          timerSessionRecords.isTemporary,
+        );
       }
     },
     beforeOpen: (details) async {

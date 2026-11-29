@@ -35,6 +35,8 @@ void main() {
 
       final snapshot = await rpc.read();
       expect(snapshot.status, AgentPreferenceSnapshotStatus.absent);
+      expect(snapshot.preferenceStatus, AgentPreferenceStatus.unset);
+      expect(snapshot.supportsBusinessStatus, isFalse);
       expect(snapshot.dataVersion, 0);
       expect(snapshot.profile, isNull);
     },
@@ -45,6 +47,7 @@ void main() {
 
     final snapshot = await rpc.read();
     expect(snapshot.status, AgentPreferenceSnapshotStatus.ok);
+    expect(snapshot.preferenceStatus, AgentPreferenceStatus.active);
     expect(snapshot.dataVersion, 0);
     expect(snapshot.profile?.focusMinutes, 25);
   });
@@ -53,28 +56,45 @@ void main() {
     'confirmed clear remains a versioned empty profile distinct from absent',
     () async {
       var version = 0;
+      var preferenceStatus = 'unset';
       Map<String, Object?>? stored;
       final writes = <Map<String, Object?>>[];
       final rpc = _rpc((function, parameters) async {
         if (function == _read) {
           if (stored == null) {
-            return {'status': 'absent', 'schema_version': 1, 'data_version': 0};
+            return {
+              'status': 'absent',
+              'preference_status': preferenceStatus,
+              'schema_version': 1,
+              'data_version': 0,
+            };
           }
-          return {..._profileRow(version: version), ...stored!};
+          return {
+            ..._profileRow(version: version),
+            ...stored!,
+            'preference_status': preferenceStatus,
+          };
         }
         writes.add(parameters);
         stored = Map<String, Object?>.from(parameters['p_profile']! as Map)
           ..remove('confirm');
-        return _receipt(version: ++version);
+        preferenceStatus = stored!.remove('status')! as String;
+        return {
+          ..._receipt(version: ++version),
+          'preference_status': preferenceStatus,
+        };
       });
 
       final absent = await rpc.read();
       expect(absent.status, AgentPreferenceSnapshotStatus.absent);
+      expect(absent.preferenceStatus, AgentPreferenceStatus.unset);
+      expect(absent.supportsBusinessStatus, isTrue);
       expect(absent.dataVersion, 0);
       expect(absent.profile, isNull);
       final first = await rpc.save(
         _draft(),
         expectedVersion: absent.dataVersion,
+        baseline: absent,
       );
       expect(first.dataVersion, 1);
 
@@ -84,12 +104,15 @@ void main() {
           focusMinutes: null,
           breakMinutes: null,
           updatedAt: first.confirmedAt,
+          confirmClear: true,
         ),
         expectedVersion: first.dataVersion,
       );
       expect(clear.dataVersion, 2);
+      expect(clear.preferenceStatus, AgentPreferenceStatus.cleared);
       final empty = await rpc.read();
       expect(empty.status, AgentPreferenceSnapshotStatus.ok);
+      expect(empty.preferenceStatus, AgentPreferenceStatus.cleared);
       expect(empty.dataVersion, clear.dataVersion);
       expect(empty.profile?.isEmpty, isTrue);
       expect(empty.profile?.confirmedAt, clear.confirmedAt);
@@ -99,11 +122,125 @@ void main() {
         'break_minutes': null,
         'source': 'explicit',
         'confirm': true,
+        'status': 'cleared',
       });
 
-      final next = await rpc.save(_draft(), expectedVersion: empty.dataVersion);
+      final next = await rpc.save(
+        _draft(),
+        expectedVersion: empty.dataVersion,
+        baseline: empty,
+      );
       expect(next.dataVersion, 3);
+      expect(next.preferenceStatus, AgentPreferenceStatus.active);
       expect(writes.map((write) => write['p_expected_version']), [0, 1, 2]);
+    },
+  );
+
+  test(
+    'legacy empty receipts do not imply a clear and never receive a clear write',
+    () async {
+      final calls = <String>[];
+      final rpc = _rpc((method, _) async {
+        calls.add(method);
+        return {
+          ..._profileRow(),
+          'preferred_slots': [],
+          'focus_minutes': null,
+          'break_minutes': null,
+        };
+      });
+      final snapshot = await rpc.read();
+      expect(snapshot.status, AgentPreferenceSnapshotStatus.ok);
+      expect(snapshot.preferenceStatus, AgentPreferenceStatus.unset);
+      expect(snapshot.supportsBusinessStatus, isFalse);
+      await expectLater(
+        rpc.save(
+          _clearDraft(),
+          expectedVersion: snapshot.dataVersion,
+          baseline: snapshot,
+        ),
+        throwsA(_failure('preference_status_unsupported')),
+      );
+      expect(calls, [_read]);
+    },
+  );
+
+  test(
+    'clear cannot succeed without a signed-in matching receipt that echoes cleared',
+    () async {
+      for (final preferenceStatus in [null, 'active', 'unset']) {
+        final rpc = _rpc(
+          (method, _) async => method == _read
+              ? {..._profileRow(), 'preference_status': 'active'}
+              : {
+                  ..._receipt(version: 2),
+                  'preference_status': ?preferenceStatus,
+                },
+        );
+        await expectLater(
+          rpc.save(_clearDraft(), expectedVersion: 1),
+          throwsA(_failure('invalid_preference_receipt')),
+        );
+      }
+    },
+  );
+
+  test('keeps legacy raw slots without letting them into a write', () async {
+    const invalid = {
+      'weekday': 'unknown',
+      'start_minute': 80,
+      'end_minute': 50,
+    };
+    final calls = <String>[];
+    final rpc = _rpc((method, _) async {
+      calls.add(method);
+      return {
+        ..._profileRow(),
+        'preferred_slots': [..._slots, invalid],
+        'usable_slots': _slots,
+        'invalid_slots': [invalid],
+        'preference_status': 'active',
+      };
+    });
+    final profile = (await rpc.read()).profile!;
+    expect(profile.preferredSlots, hasLength(2));
+    expect(profile.invalidSlots, [invalid]);
+    expect(profile.toJson()['preferred_slots'], [..._slots, invalid]);
+    expect(profile.needsCorrection, isTrue);
+    await expectLater(
+      rpc.save(profile, expectedVersion: 1),
+      throwsA(_failure('invalid_preference_input')),
+    );
+    expect(calls, [_read]);
+  });
+
+  test(
+    'reads integer strings classified usable by the server and retains their raw form',
+    () async {
+      const slots = [
+        {'weekday': ' 2 ', 'start_minute': '480', 'end_minute': '540'},
+        {'weekday': '', 'start_minute': '600', 'end_minute': '660'},
+      ];
+      final rpc = _rpc(
+        (_, _) async => {
+          ..._profileRow(),
+          'preferred_slots': slots,
+          'usable_slots': slots,
+          'invalid_slots': [],
+          'preference_status': 'active',
+        },
+      );
+      final profile = (await rpc.read()).profile!;
+      expect(profile.preferredSlots.map((slot) => slot.weekday), [2, null]);
+      expect(profile.preferredSlots.map((slot) => slot.startMinute), [
+        480,
+        600,
+      ]);
+      expect(profile.toJson()['preferred_slots'], slots);
+      expect(profile.toRpcWriteJson()['preferred_slots'], [
+        {'weekday': 2, 'start_minute': 480, 'end_minute': 540},
+        {'start_minute': 600, 'end_minute': 660},
+      ]);
     },
   );
 
@@ -183,6 +320,9 @@ void main() {
       {..._profileRow(), 'confirmed_at': null},
       {..._profileRow(), 'source': 'inferred'},
       {..._profileRow(), 'preferred_slots': _unsafe},
+      {..._profileRow(), 'preference_status': _unsafe},
+      {..._profileRow(), 'preference_status': 'cleared'},
+      {..._profileRow(), 'usable_slots': _slots},
       {'status': 'absent', 'schema_version': 1, 'data_version': 4},
     ]) {
       await expectLater(
@@ -351,6 +491,14 @@ AgentPreferenceProfile _draft() => AgentPreferenceProfile(
   focusMinutes: 30,
   breakMinutes: 5,
   updatedAt: DateTime.utc(2026, 11, 27),
+);
+
+AgentPreferenceProfile _clearDraft() => AgentPreferenceProfile.cloudDraft(
+  preferredSlots: const [],
+  focusMinutes: null,
+  breakMinutes: null,
+  updatedAt: DateTime.utc(2026, 11, 27),
+  confirmClear: true,
 );
 
 Map<String, Object?> _profileRow({

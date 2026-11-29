@@ -193,6 +193,91 @@ void main() {
   );
 
   test(
+    'classifies only explicit temporary sessions and preserves raw rows',
+    () async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final now = DateTime.utc(2026, 11, 25, 12);
+      final start = now.subtract(const Duration(minutes: 30));
+      final end = start.add(const Duration(minutes: 10));
+      final tasks = TaskRepository(
+        database: database,
+        syncQueue: SyncQueueService(database),
+        userId: 'a',
+      );
+      final taskId = await tasks.saveRecurringTask(_draft(now));
+
+      Future<void> session(
+        String id,
+        int duration, {
+        String? tagId,
+        Value<bool> temporary = const Value.absent(),
+      }) async {
+        await database
+            .into(database.timerSessionRecords)
+            .insert(
+              TimerSessionRecordsCompanion.insert(
+                id: id,
+                taskId: taskId,
+                userId: 'a',
+                tagId: Value(tagId),
+                startedAt: start,
+                endedAt: Value(end),
+                durationSeconds: Value(duration),
+                isTemporary: temporary,
+                state: TimerSessionStatus.finished.name,
+                createdAt: start,
+                updatedAt: end,
+              ),
+            );
+      }
+
+      await session('historical', 120, tagId: 'temporary');
+      await session('explicit', 300, temporary: const Value(true));
+      await session('invalid', 29000, temporary: const Value(true));
+      await session('measured-long', 540 * 60, temporary: const Value(false));
+
+      final longStart = now.subtract(const Duration(hours: 10));
+      await (database.update(database.timerSessionRecords)
+            ..where((row) => row.id.equals('measured-long')))
+          .write(TimerSessionRecordsCompanion(startedAt: Value(longStart)));
+
+      final summary = await AgentBehaviorRepository(
+        database: database,
+        userId: 'a',
+        isCurrentOwner: () => true,
+        clock: () => now,
+      ).load();
+
+      expect(summary.focusSampleCount, 3);
+      expect(summary.durationEstimateMinutes, 5);
+      expect(summary.durationP90Minutes, isNull);
+      expect(
+        summary.categories[AgentBehaviorCategory.recurring]?.focusSamples,
+        2,
+      );
+      expect(
+        summary.categories[AgentBehaviorCategory.recurring]?.focusSeconds,
+        32520,
+      );
+      expect(
+        summary.categories[AgentBehaviorCategory.adHoc]?.focusSeconds,
+        300,
+      );
+      final rows = await database.select(database.timerSessionRecords).get();
+      expect(rows, hasLength(4));
+      expect(
+        rows.singleWhere((row) => row.id == 'invalid').durationSeconds,
+        29000,
+      );
+      expect(
+        rows.singleWhere((row) => row.id == 'historical').isTemporary,
+        isFalse,
+      );
+    },
+  );
+
+  test(
     'adHoc counts only valid ended intervals linked to the owned timer',
     () async {
       final database = AppDatabase.forTesting(NativeDatabase.memory());

@@ -57,6 +57,7 @@ void main() {
           'schema_version': 1,
           'data_version': null,
           'confirmed_at': time.toIso8601String(),
+          'preference_status': 'active',
         });
         expect((await reopened.loadWorkspace()).profile['notes'], '已有资料');
         final other = AgentRepository(database: database, userId: 'account-b');
@@ -106,16 +107,28 @@ void main() {
       expect(legacy.preferredSlots.single.weekday, isNull);
       expect(() => legacy.toRpcWriteJson(), throwsFormatException);
 
+      expect(legacy.status, AgentPreferenceStatus.active);
+      expect(legacy.needsCorrection, isTrue);
+      await expectLater(
+        repository.savePreferences(
+          preferredSlots: legacy.preferredSlots,
+          focusMinutes: legacy.focusMinutes,
+          breakMinutes: legacy.breakMinutes,
+        ),
+        throwsA(isA<AgentException>()),
+      );
+      expect((await repository.loadPreferences())?.toJson(), legacy.toJson());
       await repository.savePreferences(
         preferredSlots: legacy.preferredSlots,
-        focusMinutes: legacy.focusMinutes,
+        focusMinutes: 25,
         breakMinutes: legacy.breakMinutes,
       );
       final saved = (await repository.loadPreferences())!;
       expect(saved.confirmedAt, saveTime);
       expect(saved.dataVersion, isNull);
-      expect(saved.focusMinutes, 4);
+      expect(saved.focusMinutes, 25);
       expect(saved.breakMinutes, 0);
+      expect(saved.needsCorrection, isFalse);
     },
   );
 
@@ -155,6 +168,7 @@ void main() {
         final repository = AgentRepository(database: database, userId: owner);
         final before = (await repository.loadPreferences())!;
         expect((before.focusMinutes, before.breakMinutes), (focus, rest));
+        expect(before.needsCorrection, isTrue);
         final rpc = AgentPreferenceRpc(
           ownerId: owner,
           isCurrentOwner: () => true,
@@ -209,7 +223,7 @@ void main() {
 
       active = false;
       await expectLater(
-        a.savePreferences(preferredSlots: const []),
+        a.savePreferences(preferredSlots: const [], confirmClear: true),
         throwsA(
           isA<AgentException>().having(
             (e) => e.code,
@@ -219,9 +233,87 @@ void main() {
         ),
       );
       active = true;
-      expect(await a.savePreferences(preferredSlots: const []), isNull);
-      expect(await a.loadPreferences(), isNull);
+      await a.savePreferences(preferredSlots: const []);
+      expect((await a.loadPreferences())?.breakMinutes, 0);
+      final cleared = await a.savePreferences(
+        preferredSlots: const [],
+        confirmClear: true,
+      );
+      expect(cleared?.status, AgentPreferenceStatus.cleared);
+      expect(
+        (await a.loadPreferences())?.status,
+        AgentPreferenceStatus.cleared,
+      );
+      expect((await a.loadPreferences())?.isEmpty, isTrue);
       expect((await b.loadPreferences())?.focusMinutes, 25);
+    },
+  );
+
+  test(
+    'explicit clear survives a fresh database session and old empty data remains unset',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('checkd-clear-pref-');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}${Platform.pathSeparator}checkd.db');
+      final clearedTime = DateTime.utc(2026, 11, 29, 16);
+      var database = AppDatabase.forTesting(NativeDatabase(file));
+      try {
+        final repository = AgentRepository(
+          database: database,
+          userId: 'a',
+          clock: () => clearedTime,
+        );
+        expect(
+          await repository.savePreferences(preferredSlots: const []),
+          isNull,
+        );
+        await repository.savePreferences(
+          preferredSlots: const [],
+          breakMinutes: 0,
+        );
+        await repository.savePreferences(
+          preferredSlots: const [],
+          confirmClear: true,
+        );
+        await database
+            .into(database.appSettings)
+            .insert(
+              AppSettingsCompanion.insert(
+                key: 'agent.v1:b:preferences',
+                value: jsonEncode({
+                  'preferred_slots': [],
+                  'focus_minutes': null,
+                  'break_minutes': null,
+                  'source': 'explicit',
+                  'updated_at': clearedTime.toIso8601String(),
+                  'confirmed_at': clearedTime.toIso8601String(),
+                }),
+                updatedAt: clearedTime,
+              ),
+            );
+      } finally {
+        await database.close();
+      }
+      database = AppDatabase.forTesting(NativeDatabase(file));
+      try {
+        final a = AgentRepository(database: database, userId: 'a');
+        final b = AgentRepository(database: database, userId: 'b');
+        final cleared = (await a.loadPreferences())!;
+        expect(cleared.status, AgentPreferenceStatus.cleared);
+        expect(cleared.isEmpty, isTrue);
+        expect(cleared.confirmedAt, clearedTime);
+        expect(
+          (await b.loadPreferences())?.status,
+          AgentPreferenceStatus.unset,
+        );
+        await a.savePreferences(preferredSlots: const []);
+        expect(
+          (await a.loadPreferences())?.status,
+          AgentPreferenceStatus.cleared,
+        );
+      } finally {
+        await database.close();
+      }
     },
   );
 }
