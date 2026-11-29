@@ -55,6 +55,7 @@ PG_BIN="$(pwd)/pgsql/bin" python tools/m1-context/isolated/run_isolated_verify.p
 | `05_completion.sql` | **完成态语义**：单次读 `completed_at`、周期读窗口内完成记录、仅计时不算、撤销复原，共 8 段 |
 | `06_mask_fallback.sql` | **`weekdays_mask` 回退**：mask 为 NULL 时用 `weekdays` 数组；mask 非空时以位为准，共 3 段 |
 | `run_isolated_verify.py` | 建库 → 跑 9 个既有 migration + 3 个新 migration → 跑两段验证 → 逐项判 PASS/FAIL → 落 JSON |
+| `preflight_schema_drift.sql` | **正式库漂移预检（只读）**：在待检库上跑一遍，输出「migration 建了但库里没有」与「库里有但 migration 没有」两类差异 |
 
 ## 第一次跑就抓到的真 bug
 
