@@ -25,7 +25,44 @@ void main() {
     expect(result.categories.keys, AgentBehaviorCategory.values);
     expect(result.slotScores.values, everyElement(isNull));
     expect(result.reasons, ['no_observations', 'insufficient_focus_samples']);
-    expect(result.toJson()['timezone'], 'Asia/Shanghai');
+    const emptyGroup = {
+      'focus_seconds': 0,
+      'focus_samples': 0,
+      'completion_count': 0,
+      'reschedule_count': 0,
+      'duration_estimate_minutes': null,
+      'duration_p90_minutes': null,
+    };
+    expect(result.toJson(), {
+      'from': '2026-10-28T18:00:00.000Z',
+      'through': '2026-11-25T18:00:00.000Z',
+      'timezone': 'Asia/Shanghai',
+      'sample_count': 0,
+      'focus_sample_count': 0,
+      'completed_count': 0,
+      'reschedule_count': 0,
+      'duration_estimate_minutes': null,
+      'duration_p90_minutes': null,
+      'confidence': 'unknown',
+      'slots': {
+        'night': emptyGroup,
+        'morning': emptyGroup,
+        'afternoon': emptyGroup,
+        'evening': emptyGroup,
+      },
+      'categories': {
+        'recurring': emptyGroup,
+        'oneTime': emptyGroup,
+        'adHoc': emptyGroup,
+      },
+      'slot_scores': {
+        'night': null,
+        'morning': null,
+        'afternoon': null,
+        'evening': null,
+      },
+      'reasons': ['no_observations', 'insufficient_focus_samples'],
+    });
   });
 
   test('completions and reschedules never stand in for focus history', () {
