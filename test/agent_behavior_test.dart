@@ -189,6 +189,56 @@ void main() {
     expect(sevenTimers.focusSampleCount, 7);
     expect(sevenTimers.confidence, AgentBehaviorConfidence.low);
   });
+
+  test('P90 uses the nearest rank after ten valid focus samples per group', () {
+    final morning = DateTime.parse('2026-11-24T09:00:00+08:00');
+    final facts = [
+      for (var minute = 9; minute >= 1; minute--)
+        _focus('focus-$minute', morning, minute * 60),
+      _focus('focus-1', morning, 500),
+      _focus('zero-seconds', morning, 0),
+      _fact(
+        'done',
+        AgentBehaviorFactKind.completion,
+        morning,
+        durationSeconds: 3600,
+      ),
+    ];
+    final below = summarizeAgentBehavior(facts, asOf: through);
+    expect(below.focusSampleCount, 9);
+    expect(below.durationP90Minutes, isNull);
+    expect(below.toJson()['duration_p90_minutes'], isNull);
+
+    facts.add(_focus('long-session', morning, 7200));
+    final atThreshold = summarizeAgentBehavior(facts, asOf: through);
+    expect(atThreshold.durationEstimateMinutes, 5.5);
+    expect(atThreshold.durationP90Minutes, 9);
+    expect(atThreshold.slots[AgentBehaviorSlot.morning]?.durationP90Minutes, 9);
+    expect(
+      atThreshold
+          .categories[AgentBehaviorCategory.recurring]
+          ?.durationP90Minutes,
+      9,
+    );
+
+    facts.add(
+      _focus('ad-hoc', through, 630, category: AgentBehaviorCategory.adHoc),
+    );
+    final result = summarizeAgentBehavior(facts, asOf: through);
+    expect(result.focusSampleCount, 11);
+    expect(result.durationEstimateMinutes, 6);
+    expect(result.durationP90Minutes, 10.5);
+    expect(result.toJson()['duration_p90_minutes'], 10.5);
+    expect(
+      result.categories[AgentBehaviorCategory.recurring]
+          ?.toJson()['duration_p90_minutes'],
+      9,
+    );
+    expect(
+      result.categories[AgentBehaviorCategory.adHoc]?.durationP90Minutes,
+      isNull,
+    );
+  });
 }
 
 AgentBehaviorFact _focus(

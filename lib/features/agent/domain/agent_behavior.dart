@@ -1,5 +1,6 @@
 const agentBehaviorWindowDays = 28;
 const _minimumFocusSamples = 3;
+const _minimumP90FocusSamples = 10;
 const _mediumConfidenceFocusSamples = 8;
 
 enum AgentBehaviorCategory { recurring, oneTime, adHoc }
@@ -35,6 +36,7 @@ class AgentBehaviorStats {
     required this.completionCount,
     required this.rescheduleCount,
     required this.durationEstimateMinutes,
+    required this.durationP90Minutes,
   });
 
   final int focusSeconds;
@@ -42,6 +44,7 @@ class AgentBehaviorStats {
   final int completionCount;
   final int rescheduleCount;
   final double? durationEstimateMinutes;
+  final double? durationP90Minutes;
 
   Map<String, Object?> toJson() => {
     'focus_seconds': focusSeconds,
@@ -49,6 +52,7 @@ class AgentBehaviorStats {
     'completion_count': completionCount,
     'reschedule_count': rescheduleCount,
     'duration_estimate_minutes': durationEstimateMinutes,
+    'duration_p90_minutes': durationP90Minutes,
   };
 }
 
@@ -61,6 +65,7 @@ class AgentBehaviorSummary {
     required this.completedCount,
     required this.rescheduleCount,
     required this.durationEstimateMinutes,
+    required this.durationP90Minutes,
     required this.confidence,
     required this.slots,
     required this.categories,
@@ -75,6 +80,7 @@ class AgentBehaviorSummary {
   final int completedCount;
   final int rescheduleCount;
   final double? durationEstimateMinutes;
+  final double? durationP90Minutes;
   final AgentBehaviorConfidence confidence;
   final Map<AgentBehaviorSlot, AgentBehaviorStats> slots;
   final Map<AgentBehaviorCategory, AgentBehaviorStats> categories;
@@ -92,6 +98,7 @@ class AgentBehaviorSummary {
     'completed_count': completedCount,
     'reschedule_count': rescheduleCount,
     'duration_estimate_minutes': durationEstimateMinutes,
+    'duration_p90_minutes': durationP90Minutes,
     'confidence': confidence.name,
     'slots': {
       for (final slot in slots.entries) slot.key.name: slot.value.toJson(),
@@ -163,6 +170,7 @@ AgentBehaviorSummary summarizeAgentBehavior(
     completedCount: stats.completionCount,
     rescheduleCount: stats.rescheduleCount,
     durationEstimateMinutes: stats.durationEstimateMinutes,
+    durationP90Minutes: stats.durationP90Minutes,
     confidence: confidence,
     slots: Map.unmodifiable({
       for (final entry in bySlot.entries) entry.key: entry.value.toStats(),
@@ -219,20 +227,29 @@ class _BehaviorCounts {
   }
 
   AgentBehaviorStats toStats() {
+    _durations.sort();
     return AgentBehaviorStats._(
       focusSeconds: focusSeconds,
       focusSamples: _durations.length,
       completionCount: _completions,
       rescheduleCount: _reschedules,
       durationEstimateMinutes: _medianMinutes(),
+      durationP90Minutes: _p90Minutes(),
     );
   }
 
   double? _medianMinutes() {
     if (_durations.length < _minimumFocusSamples) return null;
-    _durations.sort();
     final middle = _durations.length ~/ 2;
     if (_durations.length.isOdd) return _durations[middle] / 60;
     return _durations[middle - 1] / 120 + _durations[middle] / 120;
+  }
+
+  double? _p90Minutes() {
+    final count = _durations.length;
+    if (count < _minimumP90FocusSamples) return null;
+    // Nearest rank: ceil(0.9 * count), expressed with integer arithmetic.
+    final rank = count - count ~/ 10;
+    return _durations[rank - 1] / 60;
   }
 }
