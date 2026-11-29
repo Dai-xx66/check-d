@@ -14,6 +14,8 @@ import '../application/agent_providers.dart';
 import '../application/agent_reminder_providers.dart';
 import '../data/agent_attachment_service.dart';
 import '../domain/agent_models.dart';
+import 'agent_behavior_card.dart';
+import 'agent_preferences_card.dart';
 import 'agent_school_page.dart';
 
 class AgentEntryCard extends StatelessWidget {
@@ -605,6 +607,10 @@ class _AgentPageState extends ConsumerState<AgentPage> {
           ],
         ),
       ),
+      const SizedBox(height: 14),
+      const AgentPreferencesCard(),
+      const SizedBox(height: 14),
+      const AgentBehaviorCard(),
       const SizedBox(height: 14),
       _ReminderCapability(
         enabled: workspace.profile['remindersEnabled'] == true,

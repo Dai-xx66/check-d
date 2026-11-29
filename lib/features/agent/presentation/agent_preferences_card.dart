@@ -1,0 +1,372 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/theme/app_theme.dart';
+import '../../../shared/widgets/check_d_design.dart';
+import '../application/agent_providers.dart';
+import '../domain/agent_models.dart';
+import '../domain/agent_preferences.dart';
+
+class AgentPreferencesCard extends ConsumerWidget {
+  const AgentPreferencesCard({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final preference = ref.watch(agentPreferenceProfileProvider);
+    return CheckDSurface(
+      level: CheckDSurfaceLevel.glassSoft,
+      padding: const EdgeInsets.fromLTRB(16, 4, 12, 12),
+      child: preference.when(
+        skipLoadingOnReload: false,
+        skipLoadingOnRefresh: false,
+        data: (profile) => _body(
+          context,
+          action: TextButton(
+            onPressed: () => _edit(context, ref, profile),
+            child: const Text('编辑偏好'),
+          ),
+          details: [
+            Text('每天偏好时段  ${_slotsLabel(profile?.preferredSlots)}'),
+            Text(
+              '专注  ${_durationLabel(profile?.focusMinutes)}'
+              '    休息  ${_durationLabel(profile?.breakMinutes)}',
+            ),
+          ],
+        ),
+        loading: () => _body(context, details: const [Text('正在读取偏好…')]),
+        error: (_, _) => _body(
+          context,
+          action: TextButton(
+            onPressed: () => ref.invalidate(agentPreferenceProfileProvider),
+            child: const Text('重试'),
+          ),
+          details: const [Text('暂时无法读取学习偏好。')],
+        ),
+      ),
+    );
+  }
+
+  Widget _body(
+    BuildContext context, {
+    Widget? action,
+    required List<Widget> details,
+  }) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Row(
+        children: [
+          const Expanded(
+            child: Text('学习偏好', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+          ?action,
+        ],
+      ),
+      DefaultTextStyle.merge(
+        style: Theme.of(
+          context,
+        ).textTheme.bodySmall?.copyWith(color: AppColors.muted, height: 1.65),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: details,
+        ),
+      ),
+    ],
+  );
+
+  Future<void> _edit(
+    BuildContext context,
+    WidgetRef ref,
+    AgentPreferenceProfile? profile,
+  ) async {
+    final owner = ref.read(agentOwnerProvider);
+    if (!ref.read(agentOwnerGuardProvider)(owner)) return;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => _PreferenceDialog(owner: owner, profile: profile),
+    );
+    if (context.mounted &&
+        saved == true &&
+        ref.read(agentOwnerGuardProvider)(owner)) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('学习偏好已保存')));
+    }
+  }
+}
+
+class _PreferenceDialog extends ConsumerStatefulWidget {
+  const _PreferenceDialog({required this.owner, required this.profile});
+
+  final String owner;
+  final AgentPreferenceProfile? profile;
+
+  @override
+  ConsumerState<_PreferenceDialog> createState() => _PreferenceDialogState();
+}
+
+class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
+  final _form = GlobalKey<FormState>();
+  late final List<_SlotDraft> _slots = [
+    for (final slot in widget.profile?.preferredSlots ?? <AgentPreferredSlot>[])
+      _SlotDraft(
+        start: _formatTime(slot.startMinute),
+        end: _formatTime(slot.endMinute),
+      ),
+  ];
+  late String _focus = widget.profile?.focusMinutes?.toString() ?? '';
+  late String _break = widget.profile?.breakMinutes?.toString() ?? '';
+  bool _saving = false;
+  String? _error;
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(agentOwnerProvider, (_, owner) {
+      if (owner != widget.owner) _close();
+    });
+    return AlertDialog(
+      title: const Text('编辑学习偏好'),
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      content: SizedBox(
+        width: 422,
+        child: Form(
+          key: _form,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('每天偏好时段', style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(height: 4),
+              const Text('用 24 小时格式填写，结束时间可填 24:00。'),
+              const SizedBox(height: 12),
+              for (final slot in _slots) _slotFields(slot),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: _saving
+                      ? null
+                      : () => setState(() => _slots.add(_SlotDraft())),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('添加时段'),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _field(
+                      label: '专注时长',
+                      value: _focus,
+                      duration: true,
+                      onChanged: (value) => _focus = value,
+                      validator: (value) => _durationError(value, min: 1),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _field(
+                      label: '休息间隔',
+                      value: _break,
+                      duration: true,
+                      onChanged: (value) => _break = value,
+                      validator: (value) => _durationError(value, min: 0),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '时长可留空。清空后保存即为未设置。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              if (_error case final error?) ...[
+                const SizedBox(height: 12),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    error,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: _saving ? null : _close, child: const Text('取消')),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? '保存中…' : '保存偏好'),
+        ),
+      ],
+    );
+  }
+
+  Widget _slotFields(_SlotDraft slot) => Padding(
+    key: ObjectKey(slot),
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: _field(
+            label: '开始时间',
+            value: slot.start,
+            onChanged: (value) => slot.start = value,
+            validator: (value) => _slotError(slot, value, end: false),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: _field(
+            label: '结束时间',
+            value: slot.end,
+            onChanged: (value) => slot.end = value,
+            validator: (value) => _slotError(slot, value, end: true),
+          ),
+        ),
+        IconButton(
+          tooltip: '移除此时段',
+          onPressed: _saving ? null : () => setState(() => _slots.remove(slot)),
+          icon: const Icon(Icons.remove_circle_outline_rounded),
+        ),
+      ],
+    ),
+  );
+
+  Widget _field({
+    required String label,
+    required String value,
+    required ValueChanged<String> onChanged,
+    required FormFieldValidator<String> validator,
+    bool duration = false,
+  }) => TextFormField(
+    initialValue: value,
+    enabled: !_saving,
+    keyboardType: duration ? TextInputType.number : TextInputType.datetime,
+    autovalidateMode: AutovalidateMode.onUnfocus,
+    onChanged: onChanged,
+    validator: validator,
+    decoration: InputDecoration(
+      labelText: label,
+      hintText: duration ? '未设置' : 'HH:mm',
+      suffixText: duration ? '分钟' : null,
+      border: const OutlineInputBorder(),
+      errorMaxLines: 2,
+    ),
+  );
+
+  String? _slotError(_SlotDraft slot, String? value, {required bool end}) {
+    final text = value?.trim() ?? '';
+    final other = end ? slot.start : slot.end;
+    if (text.isEmpty && other.trim().isEmpty) return null;
+    final minute = _parseTime(text, end: end);
+    if (minute == null) {
+      if (text.isEmpty) return end ? '请填写结束时间' : '请填写开始时间';
+      return end ? '请输入 HH:mm 或 24:00' : '请输入 HH:mm';
+    }
+    if (!end) return null;
+    final start = _parseTime(slot.start);
+    if (start == null) return null;
+    if (minute <= start) return '须晚于开始时间';
+    for (final candidate in _slots) {
+      if (identical(candidate, slot)) continue;
+      final cStart = _parseTime(candidate.start);
+      final cEnd = _parseTime(candidate.end, end: true);
+      if (cStart != null &&
+          cEnd != null &&
+          cEnd > cStart &&
+          start < cEnd &&
+          cStart < minute) {
+        return '与其他时段重叠';
+      }
+    }
+    return null;
+  }
+
+  Future<void> _save() async {
+    if (_saving || !_form.currentState!.validate()) return;
+    if (!ref.read(agentOwnerGuardProvider)(widget.owner)) {
+      _close();
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await ref
+          .read(agentRepositoryProvider)
+          .savePreferences(
+            preferredSlots: [
+              for (final slot in _slots)
+                if (slot.start.trim().isNotEmpty)
+                  AgentPreferredSlot(
+                    startMinute: _parseTime(slot.start)!,
+                    endMinute: _parseTime(slot.end, end: true)!,
+                  ),
+            ],
+            focusMinutes: int.tryParse(_focus.trim()),
+            breakMinutes: int.tryParse(_break.trim()),
+          );
+      if (mounted && ref.read(agentOwnerGuardProvider)(widget.owner)) {
+        _close(true);
+      }
+    } on Object catch (error) {
+      if (!mounted || !ref.read(agentOwnerGuardProvider)(widget.owner)) return;
+      setState(() {
+        _saving = false;
+        _error = error is AgentException ? error.message : '偏好未保存，请重试。';
+      });
+    }
+  }
+
+  void _close([bool? saved]) {
+    if (ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop(saved);
+    }
+  }
+}
+
+class _SlotDraft {
+  _SlotDraft({this.start = '', this.end = ''});
+
+  String start;
+  String end;
+}
+
+String? _durationError(String? value, {required int min}) {
+  final text = value?.trim() ?? '';
+  if (text.isEmpty) return null;
+  final minutes = int.tryParse(text);
+  return minutes == null || minutes < min || minutes > 1440
+      ? '请输入 $min–1440 分钟'
+      : null;
+}
+
+final _clockPattern = RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$');
+int? _parseTime(String raw, {bool end = false}) {
+  final value = raw.trim();
+  if (end && value == '24:00') return 1440;
+  if (!_clockPattern.hasMatch(value)) return null;
+  return int.parse(value.substring(0, 2)) * 60 + int.parse(value.substring(3));
+}
+
+String _formatTime(int minute) =>
+    '${(minute ~/ 60).toString().padLeft(2, '0')}:${(minute % 60).toString().padLeft(2, '0')}';
+
+String _durationLabel(int? minutes) => minutes == null ? '未设置' : '$minutes 分钟';
+
+String _slotsLabel(List<AgentPreferredSlot>? slots) =>
+    slots == null || slots.isEmpty
+    ? '未设置'
+    : slots
+          .map(
+            (slot) =>
+                '${_formatTime(slot.startMinute)}–${_formatTime(slot.endMinute)}',
+          )
+          .join('、');

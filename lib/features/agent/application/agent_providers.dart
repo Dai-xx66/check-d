@@ -5,7 +5,9 @@ import '../../../app/app_providers.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../data/agent_gateway.dart';
 import '../data/agent_repository.dart';
+import '../domain/agent_behavior.dart';
 import '../domain/agent_models.dart';
+import '../domain/agent_preferences.dart';
 
 final agentAuthEventsProvider = StreamProvider<String?>((ref) async* {
   final client = ref.watch(supabaseClientProvider);
@@ -49,6 +51,15 @@ final agentRepositoryProvider = Provider<AgentRepository>((ref) {
 final agentWorkspaceProvider = StreamProvider<AgentWorkspace>(
   (ref) => ref.watch(agentRepositoryProvider).watchWorkspace(),
 );
+
+final agentPreferenceProfileProvider = StreamProvider<AgentPreferenceProfile?>(
+  (ref) => ref.watch(agentRepositoryProvider).watchPreferences(),
+);
+
+final agentBehaviorSummaryProvider =
+    StreamProvider.autoDispose<AgentBehaviorSummary>(
+      (ref) => ref.watch(agentRepositoryProvider).watchBehaviorSummary(),
+    );
 
 final agentGatewayProvider = Provider<AgentGateway>((ref) {
   const localUrl = String.fromEnvironment('CHECKD_AGENT_DEV_URL');

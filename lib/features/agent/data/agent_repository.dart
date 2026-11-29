@@ -21,8 +21,11 @@ import '../../statistics/domain/statistics_models.dart';
 import '../../tags/data/tag_repository.dart';
 import '../../tasks/data/task_repository.dart';
 import '../../tasks/domain/task_models.dart';
+import '../domain/agent_behavior.dart';
 import '../domain/agent_models.dart';
+import '../domain/agent_preferences.dart';
 import '../domain/agent_schedule_engine.dart';
+import 'agent_behavior_repository.dart';
 
 /// Account-scoped local workspace and the only writer for agent proposals.
 /// Model text never reaches a SQL statement or a timer/completion writer.
@@ -44,6 +47,7 @@ class AgentRepository {
   final SyncQueueService _queue;
   static const _uuid = Uuid();
   String get _key => 'agent.v1:$userId:workspace';
+  String get _preferencesKey => 'agent.v1:$userId:preferences';
 
   TaskRepository get _tasks =>
       TaskRepository(database: _database, syncQueue: _queue, userId: userId);
@@ -118,6 +122,80 @@ class AgentRepository {
           ),
         );
       });
+
+  Stream<AgentBehaviorSummary> watchBehaviorSummary() =>
+      AgentBehaviorRepository(
+        database: _database,
+        userId: userId,
+        isCurrentOwner: _isCurrentOwner,
+        clock: _clock,
+      ).watch();
+
+  Future<AgentPreferenceProfile?> loadPreferences() async {
+    _assertOwner();
+    final row = await (_database.select(
+      _database.appSettings,
+    )..where((row) => row.key.equals(_preferencesKey))).getSingleOrNull();
+    return _readPreferences(row);
+  }
+
+  Stream<AgentPreferenceProfile?> watchPreferences() =>
+      (_database.select(_database.appSettings)
+            ..where((row) => row.key.equals(_preferencesKey)))
+          .watchSingleOrNull()
+          .map(_readPreferences);
+
+  AgentPreferenceProfile? _readPreferences(AppSetting? row) {
+    _assertOwner();
+    if (row == null) return null;
+    try {
+      final decoded = jsonDecode(row.value);
+      if (decoded is! Map<String, Object?>) {
+        throw const FormatException('偏好画像格式无效。');
+      }
+      return AgentPreferenceProfile.fromJson(decoded);
+    } on FormatException {
+      throw const AgentException('本机偏好画像无法读取。', code: 'invalid_preferences');
+    }
+  }
+
+  Future<AgentPreferenceProfile?> savePreferences({
+    required List<AgentPreferredSlot> preferredSlots,
+    int? focusMinutes,
+    int? breakMinutes,
+  }) async {
+    _assertOwner();
+    final AgentPreferenceProfile profile;
+    try {
+      profile = AgentPreferenceProfile(
+        preferredSlots: preferredSlots,
+        focusMinutes: focusMinutes,
+        breakMinutes: breakMinutes,
+        updatedAt: _clock(),
+      );
+    } on FormatException catch (error) {
+      throw AgentException(error.message, code: 'invalid_preferences');
+    }
+    // Use a single atomic statement so the web VFS flushes this write.
+    _assertOwner();
+    if (profile.isEmpty) {
+      await (_database.delete(
+        _database.appSettings,
+      )..where((row) => row.key.equals(_preferencesKey))).go();
+    } else {
+      await _database
+          .into(_database.appSettings)
+          .insertOnConflictUpdate(
+            AppSettingsCompanion.insert(
+              key: _preferencesKey,
+              value: jsonEncode(profile.toJson()),
+              updatedAt: profile.updatedAt,
+            ),
+          );
+    }
+    _assertOwner();
+    return profile.isEmpty ? null : profile;
+  }
 
   Future<void> appendMessage(AgentChatMessage message) =>
       _database.transaction(() async {
