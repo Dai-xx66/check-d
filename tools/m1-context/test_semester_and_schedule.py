@@ -145,6 +145,20 @@ class TestLongTermSchedule(unittest.TestCase):
         schedules[idx]["weekdays"] = []
         self.assertNotIn("每天背单词", task_names(snap(task_schedules=schedules)))
 
+    def test_mask_wins_over_weekdays_array_when_conflicting(self):
+        """mask 非空时以位判断为准，不看 weekdays 数组。
+
+        与 SQL 侧 06_mask_fallback.sql 的 Q3 同场景：mask=8（只周四），
+        但数组故意写全 7 天 —— 周四应出现，周五不应出现。
+        """
+        seed = load()
+        schedules = [dict(s) for s in seed["task_schedules"]]
+        idx = next(i for i, s in enumerate(schedules) if s["task_id"] == "t-weekday")
+        schedules[idx]["weekdays_mask"] = 8          # bit3 = 周四
+        schedules[idx]["weekdays"] = [1, 2, 3, 4, 5, 6, 7]
+        self.assertIn("只在工作日", task_names(snap(task_schedules=schedules)))
+        self.assertNotIn("只在工作日", task_names(snap(window=SATURDAY, task_schedules=schedules)))
+
     def test_any_of_multiple_schedules_hit_is_enough(self):
         """同一任务多条排期，任一命中即算要做。"""
         seed = load()

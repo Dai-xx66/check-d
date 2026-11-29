@@ -42,7 +42,7 @@ pgsql/bin/pg_ctl.exe -D "$(pwd)/data" -o "-p 55432 -c listen_addresses=127.0.0.1
 PG_BIN="$(pwd)/pgsql/bin" python tools/m1-context/isolated/run_isolated_verify.py
 ```
 
-输出 32 项 PASS/FAIL，并把证据写到 `isolated/evidence/isolated-db-verification-<日期>.json`。
+输出 35 项 PASS/FAIL，并把证据写到 `isolated/evidence/isolated-db-verification-<日期>.json`。
 
 ## 文件
 
@@ -53,6 +53,7 @@ PG_BIN="$(pwd)/pgsql/bin" python tools/m1-context/isolated/run_isolated_verify.p
 | `03_snapshot.sql` | 学期归属、长期任务排期、occurrence 两态、空闲切分共 6 段 |
 | `04_full_chain.sql` | **完整链路**：偏好写入 → 读回 → 情境快照 → 决策输入 → 行为事件 → 读回 → 跨账号隔离，共 7 步 |
 | `05_completion.sql` | **完成态语义**：单次读 `completed_at`、周期读窗口内完成记录、仅计时不算、撤销复原，共 8 段 |
+| `06_mask_fallback.sql` | **`weekdays_mask` 回退**：mask 为 NULL 时用 `weekdays` 数组；mask 非空时以位为准，共 3 段 |
 | `run_isolated_verify.py` | 建库 → 跑 9 个既有 migration + 3 个新 migration → 跑两段验证 → 逐项判 PASS/FAIL → 落 JSON |
 
 ## 第一次跑就抓到的真 bug

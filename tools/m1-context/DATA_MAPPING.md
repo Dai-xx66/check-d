@@ -81,6 +81,8 @@
   - 有排期行 → 窗口内至少一天同时满足：`starts_on <= 该天`、`ends_on is null or ends_on >= 该天`、
     `weekdays_mask` 的对应位为 1（bit0 = 周一 … bit6 = 周日，与客户端 `WeekdayMask` 一致）
   - `weekdays_mask` 为 `null` 时回退到 `weekdays` 数组；两者都空 → **不做**（fail closed）
+  - `weekdays_mask` 非空时**以位判断为准**，即使 `weekdays` 数组与之矛盾也不采信（数组是派生冗余）
+  - 2026-11-29 修正：此前 SQL 只读 mask、Python 会回退，两边语义不一致（M2 复核指出），已统一
   - 同一任务多条排期，任一命中即可
 - `one_time`：`due_date` 或 `planned_date` 落在窗口内，或 `due_at` 落在窗口时段内，或提醒行缺失（保留可见，标 unknown）
 - 一律排除：`tasks.deleted_at is not null`、`tasks.status <> 'active'`（含 `paused`）、`type` 不属于上述两种

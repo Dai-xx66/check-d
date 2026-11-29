@@ -81,6 +81,10 @@ EXPECTATIONS = [
     ("P6", "窗口外的完成记录不算", "P6 => completed=false known=30"),
     ("P7", "is_success=false 不算完成", "P7 => completed=false known=30"),
     ("P8", "清空后三个计数回到基线", "P8 => known=30 unknown=2 open=3"),
+    # weekdays_mask 回退（06_mask_fallback.sql）：M2 复核指出的 SQL/Python 不一致
+    ("Q1", "mask 为 NULL 时回退到 weekdays 数组（周四出现）", "Q1 周四 => 只在周四-数组排期"),
+    ("Q2", "同一任务周三不出现", "Q2 周三 => (无)"),
+    ("Q3", "mask 非空时以位判断为准（周五不出现）", "Q3 周五(mask=8) => (无)"),
 ]
 
 
@@ -171,7 +175,7 @@ def main() -> int:
 
     # 4) 行为验证 + 快照验证
     combined = ""
-    for script in ("02_verify.sql", "03_snapshot.sql", "04_full_chain.sql", "05_completion.sql"):
+    for script in ("02_verify.sql", "03_snapshot.sql", "04_full_chain.sql", "05_completion.sql", "06_mask_fallback.sql"):
         ok, out = run_file(DB, HERE / script)
         record["steps"].append({"step": script, "ok": ok})
         combined += out

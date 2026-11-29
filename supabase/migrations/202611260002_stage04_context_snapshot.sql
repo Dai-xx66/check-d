@@ -240,7 +240,15 @@ begin
               where g::date >= ts.starts_on
                 and (ts.ends_on is null or g::date <= ts.ends_on)
                 -- weekdays_mask 位序：bit0 = 周一 … bit6 = 周日（与客户端 WeekdayMask 一致）
-                and (ts.weekdays_mask & (1 << (extract(isodow from g)::int - 1))) <> 0
+                -- mask 为 null 时回退到 weekdays 数组（2026-11-29 修正：此前 SQL 只用 mask，
+                -- Python 却会回退，两边语义不一致；老数据的 mask 列是后来加的，可能为 null）
+                -- 两者都空 → 明确不做（fail closed），不当成每天
+                and case
+                      when ts.weekdays_mask is not null then
+                        (ts.weekdays_mask & (1 << (extract(isodow from g)::int - 1))) <> 0
+                      else
+                        (extract(isodow from g)::int) = any (ts.weekdays)
+                    end
             )
         )
       )
