@@ -55,7 +55,26 @@ PG_BIN="$(pwd)/pgsql/bin" python tools/m1-context/isolated/run_isolated_verify.p
 | `05_completion.sql` | **完成态语义**：单次读 `completed_at`、周期读窗口内完成记录、仅计时不算、撤销复原，共 8 段 |
 | `06_mask_fallback.sql` | **`weekdays_mask` 回退**：mask 为 NULL 时用 `weekdays` 数组；mask 非空时以位为准，共 3 段 |
 | `run_isolated_verify.py` | 建库 → 跑 9 个既有 migration + 3 个新 migration → 跑两段验证 → 逐项判 PASS/FAIL → 落 JSON |
-| `preflight_schema_drift.sql` | **正式库漂移预检（只读）**：在待检库上跑一遍，输出「migration 建了但库里没有」与「库里有但 migration 没有」两类差异 |
+| `preflight_schema_drift.sql` | **正式库漂移预检（只读）**：对象层 + **列层**两层比对，由 `gen_preflight.py` 生成 |
+| `gen_preflight.py` | 从隔离库导出「跑全了应该长这样」的结构，生成上面的预检脚本（不手写清单） |
+
+## 漂移预检为什么必须到列级
+
+2026-11-29 M3 复核指出：只比表/函数/枚举会给出**假阴性**——她们在隔离 Supabase 上踩到的
+漂移全是列级的（缺 `request_idempotency_key`、手工补 `token_digest`/`source_snapshot_version`、
+`created_at` 默认值不符）。那种库上，对象级脚本会输出「空」并让人误以为没有漂移。
+
+现在检查两层：
+
+| 层 | 输出 |
+|---|---|
+| 对象 | `A_MISSING_TABLE` / `A_MISSING_FUNCTION` / `A_MISSING_ENUM` / 多出的表 |
+| 列 | `B_MISSING_COLUMN` / `B_TYPE_MISMATCH` / `C_NULLABLE_DIFF` / `C_EXTRA_COLUMN` |
+
+`A_`/`B_` 是阻断级，`C_` 是提示级（不一定错，可能是手工补的可空性或列）。
+
+**反向验证过**（不是空转）：把 `behavior_events.reason` 改名 → 报 `B_MISSING_COLUMN` + `C_EXTRA_COLUMN`；
+把它改成 `varchar(500)` → 报 `B_TYPE_MISMATCH`；改回 `text` → 归零。
 
 ## 第一次跑就抓到的真 bug
 
