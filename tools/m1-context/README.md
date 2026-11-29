@@ -6,6 +6,8 @@
 
 | 文件 | 作用 |
 |---|---|
+| `supabase/migrations/MIGRATION_ORDER.md` | **迁移顺序、回滚顺序、复验命令**四段说明（含每个迁移的依赖与被回滚时会不会丢数据） |
+| `supabase/migrations/rollback/*.sql` | 四个迁移各自的回滚脚本（幂等、倒序执行、只删自己建的对象） |
 | `supabase/migrations/202611230003_approval_chain_v1.sql` | **审批链四表**（`agent_plan_proposals` / `agent_plan_approvals` / `task_plan_versions` / `task_time_blocks`）+ 6 个函数。表结构与函数取自 M3 的 forward SQL（唯一入库副本），M1 追加了**旧 schema 收敛段**与**目标一致性校验**，三条路径实测见 `G2_ACCEPTANCE.md` §八 |
 | `supabase/migrations/202611260001_stage04_behavior_events.sql` | 新表 `behavior_events`（append-only）+ 2 个函数 + RLS |
 | `supabase/migrations/202611260002_stage04_context_snapshot.sql` | `checkd_context_snapshot()`：情境快照读模型 |
@@ -20,6 +22,7 @@
 | `tools/m1-context/render_week_report.py` | 把快照渲染成一页 HTML 周视图（截图/答辩用，无外部依赖；生成的 .html 不入库） |
 | `tools/m1-context/isolated/` | **隔离库验证**：本地 PostgreSQL 上从头跑通全部 migration + 35 项行为验证（RLS/幂等/权限/排期/完整链路/完成态/mask 回退），一键可复现 |
 | `tools/m1-context/isolated/run_schema_paths.py` | **两条 schema 路径**：全新空库 / 旧 schema 升级 / 不可收敛时 fail-closed，3 项一键复现 |
+| `tools/m1-context/isolated/run_rollback_roundtrip.py` | **正反向往返**：全量前滚 → 倒序回滚 → 断言 11 函数 6 表清零、基线 4 表完好 → 重放我的 4 个迁移，7 项一键复现 |
 | `tools/m1-context/fixtures/seed_semester_schedule.json` | 专测学期过滤与排期的 fixture，与 seed.json 分开 |
 | `tools/m1-context/samples/context_snapshot_sample.json` | 契约样例，M0 可直接对着它写适配 |
 | `tools/m1-context/samples/preference_profile_sample.json` | 偏好固定样例（input / expected / resolved 三段） |

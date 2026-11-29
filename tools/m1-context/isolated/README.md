@@ -57,6 +57,7 @@ PG_BIN="$(pwd)/pgsql/bin" python tools/m1-context/isolated/run_isolated_verify.p
 | `run_isolated_verify.py` | 建库 → 跑 9 个既有 migration + 3 个新 migration → 跑两段验证 → 逐项判 PASS/FAIL → 落 JSON |
 | `10_old_schema_fixture.sql` | **旧 schema fixture**：四张审批链表的「上线前形状」（缺列、默认值不符、含旧数据），用于升级路径验证 |
 | `run_schema_paths.py` | **两条路径 + fail-closed**：全新空库 / 旧 schema 升级 / 不可收敛必须阻断，3 项一键复现 |
+| `run_rollback_roundtrip.py` | **正反向往返**：前滚 → 倒序回滚 → 断言 11 函数 6 表清零且基线 4 表完好 → 重放 M1 四个迁移，7 项 |
 | `preflight_schema_drift.sql` | **正式库漂移预检（只读）**：对象层 + **列层**两层比对，由 `gen_preflight.py` 生成 |
 | `gen_preflight.py` | 从隔离库导出「跑全了应该长这样」的结构，生成上面的预检脚本（不手写清单） |
 
