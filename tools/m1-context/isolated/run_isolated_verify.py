@@ -85,6 +85,20 @@ EXPECTATIONS = [
     ("Q1", "mask 为 NULL 时回退到 weekdays 数组（周四出现）", "Q1 周四 => 只在周四-数组排期"),
     ("Q2", "同一任务周三不出现", "Q2 周三 => (无)"),
     ("Q3", "mask 非空时以位判断为准（周五不出现）", "Q3 周五(mask=8) => (无)"),
+    # 偏好生命周期（07_preference_status.sql）：M0 2026-11-29 14:14 冻结口径
+    ("R1", "无行时读：preference_status=unset、读取结果 absent",
+     "S1 => status=absent pref=unset"),
+    ("R2", "正常保存：写入结果 ok、生命周期 active、版本 1",
+     "S2 写入 => status=ok pref=active v=1"),
+    ("R3", "读回 active 且可用段 1、失效段 0",
+     "S2 读回 => pref=active 可用段=1 失效段=0"),
+    ("R4", "主动清空：写入结果 ok、生命周期 cleared",
+     "S3 写入 => status=ok pref=cleared"),
+    ("R5", "清空后内容真被清空（段数 0、focus 空）",
+     "S3 读回 => pref=cleared 段数=0 focus=(空)"),
+    ("R6", "写入 unset 被拒（INVALID_STATUS）", "S4 => 正确拒绝 INVALID_STATUS"),
+    ("R7", "历史超范围时段原样保留 3 条，可用 1、失效 2",
+     "S5 => 原始=3 可用=1 失效=2"),
 ]
 
 
@@ -175,7 +189,7 @@ def main() -> int:
 
     # 4) 行为验证 + 快照验证
     combined = ""
-    for script in ("02_verify.sql", "03_snapshot.sql", "04_full_chain.sql", "05_completion.sql", "06_mask_fallback.sql"):
+    for script in ("02_verify.sql", "03_snapshot.sql", "04_full_chain.sql", "05_completion.sql", "06_mask_fallback.sql", "07_preference_status.sql"):
         ok, out = run_file(DB, HERE / script)
         record["steps"].append({"step": script, "ok": ok})
         combined += out

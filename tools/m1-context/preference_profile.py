@@ -112,6 +112,18 @@ def validate_profile(profile: Any) -> dict[str, Any]:
     if source not in ("explicit", "inferred"):
         raise PreferenceError("INVALID_SOURCE", "source")
 
+    # 偏好生命周期（M0 2026-11-29 14:14 冻结）：unset / active / cleared。
+    # unset 的语义是「没有这一行」，不是可以写进去的值，所以这里拒绝。
+    status = profile.get("status") or "active"
+    if status not in ("active", "cleared"):
+        raise PreferenceError("INVALID_STATUS", detail=status)
+
+    if status == "cleared":
+        # 清空必须真清空：否则读取方按内容判断时，会把 cleared 当 active 用。
+        slots = []
+        focus = None
+        brk = None
+
     return {
         "preferred_slots": slots,
         "focus_minutes": focus,
@@ -120,7 +132,24 @@ def validate_profile(profile: Any) -> dict[str, Any]:
         # inferred 永远不带确认时间：未确认的行不许被当作偏好消费。
         "confirmed_at": "SET_BY_SERVER" if source == "explicit" else None,
         "schema_version": SCHEMA_VERSION,
+        "preference_status": status,
     }
+
+
+def split_slots(slots: Iterable[Any]) -> tuple[list[dict[str, Any]], list[Any]]:
+    """把时段分成「按现行范围可用」与「历史超范围失效」两组。
+
+    M0 2026-11-29 口径：历史超范围记录**原样保留、标记无效、不纳入统计**。
+    所以这个函数只分类，不修改、不丢弃任何一条——原值仍在调用方手里。
+    """
+    usable: list[dict[str, Any]] = []
+    invalid: list[Any] = []
+    for raw in slots:
+        try:
+            usable.append(normalize_slot(raw))
+        except PreferenceError:
+            invalid.append(raw)
+    return usable, invalid
 
 
 def slots_for_day(slots: Iterable[dict[str, Any]], weekday: int) -> list[dict[str, int]]:
@@ -178,7 +207,11 @@ def apply_upsert(current: dict[str, Any] | None,
         next_version = current_version + 1
 
     return {
+        # 两个 status 语义不同，必须分开：
+        #   status            = 本次写入结果（ok / unconfirmed），与既有契约一致
+        #   preference_status = 偏好生命周期（active / cleared）
         "status": "ok" if data["source"] == "explicit" else "unconfirmed",
+        "preference_status": data["preference_status"],
         "preferred_slots": data["preferred_slots"],
         "focus_minutes": data["focus_minutes"],
         "break_minutes": data["break_minutes"],

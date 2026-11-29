@@ -17,10 +17,11 @@
 | `tools/m1-context/test_context_snapshot.py` | 25 项验收测试 |
 | `tools/m1-context/preference_profile.py` | 偏好契约的 Python 参考实现（weekday 每日默认 / 版本 CAS / 上限校验） |
 | `tools/m1-context/test_preference_profile.py` | 35 项验收测试 |
+| `tools/m1-context/test_preference_status.py` | 12 项：偏好三态 + 历史超范围时段分组 |
 | `tools/m1-context/test_migration_permissions.py` | 14 项迁移权限静态检查（表级写权限、写策略、DEFINER 加固、含反向自检） |
 | `tools/m1-context/test_semester_and_schedule.py` | 17 项：跨学期课程过滤 + 长期任务排期 |
 | `tools/m1-context/render_week_report.py` | 把快照渲染成一页 HTML 周视图（截图/答辩用，无外部依赖；生成的 .html 不入库） |
-| `tools/m1-context/isolated/` | **隔离库验证**：本地 PostgreSQL 上从头跑通全部 migration + 35 项行为验证（RLS/幂等/权限/排期/完整链路/完成态/mask 回退），一键可复现 |
+| `tools/m1-context/isolated/` | **隔离库验证**：本地 PostgreSQL 上从头跑通全部 migration + 42 项行为验证（RLS/幂等/权限/排期/完整链路/完成态/mask 回退/偏好三态），一键可复现 |
 | `tools/m1-context/isolated/run_schema_paths.py` | **两条 schema 路径**：全新空库 / 旧 schema 升级 / 不可收敛时 fail-closed，3 项一键复现 |
 | `tools/m1-context/isolated/run_rollback_roundtrip.py` | **正反向往返**：全量前滚 → 倒序回滚 → 断言 11 函数 6 表清零、基线 4 表完好 → 重放我的 4 个迁移，7 项一键复现 |
 | `tools/m1-context/fixtures/seed_semester_schedule.json` | 专测学期过滤与排期的 fixture，与 seed.json 分开 |
@@ -140,6 +141,7 @@ week_no = (day - first_week_start_date) / 7 + 1     -- 整数除法
 cd tools/m1-context
 python -m unittest test_context_snapshot -v          # 25 项：快照算法
 python -m unittest test_preference_profile -v        # 35 项：偏好契约
+python -m unittest test_preference_status -v         # 12 项：偏好三态与失效时段
 python -m unittest discover -p 'test_*.py' -v        # 一次跑全部 91 项
 python context_snapshot.py fixtures/seed.json \
        --from 2026-11-26 --through 2026-11-28 --energy 3   # 打印样例

@@ -11,7 +11,7 @@
 | 可运行接口 | **PASS** | 新增 2 张表（`behavior_events` / `preference_profiles`）+ 5 个函数（`append_behavior_event` / `list_behavior_events` / `checkd_context_snapshot` / `upsert_preference_profile` / `get_preference_profile`）+ 5 条 RLS 策略；Python 参考实现一条命令出快照 JSON |
 | 测试 | **PASS** | `python -m unittest discover -p 'test_*.py'` → **91 项通过 / 0 失败**（快照 25 + 偏好契约 35 + 迁移权限静态 14 + 跨学期与排期 17，0.016s） |
 | PR | **PASS** | PR #22（`Dai-xx66/check-d` ← `Tony2215:feat/m1-stage04-context-snapshot`），分支 head 以 PR 页面为准；本文件所在提交之后可能再更新一两次文档，head 会变，**引用时请取 PR 页面上当时的 head** |
-| 最小真实数据验证 | **PASS（隔离库）/ BLOCKED（正式库）** | 已在本地 PostgreSQL 17 + Supabase 适配底座上完整执行三个 migration，35 项行为验证全过（见 §七）；**正式库执行次数仍为 0** |
+| 最小真实数据验证 | **PASS（隔离库）/ BLOCKED（正式库）** | 已在本地 PostgreSQL 17 + Supabase 适配底座上完整执行三个 migration，42 项行为验证全过（见 §七）；**正式库执行次数仍为 0** |
 
 > **两句话必须一起说，缺一句就是误导**：
 > ① 三个 migration 现在**在一套真实 PostgreSQL 上跑通了**，包括建表、函数调用、RLS、幂等、权限拒绝；
@@ -98,6 +98,7 @@ PY
 | `test_context_snapshot.py` | `f8e18949658d19af930ddb3d31b3693790bc2d8be3f4844a92f88439f2611fba` | 25 项测试（快照） |
 | `preference_profile.py` | 见 `sha256sum` 现算 | 偏好契约参考实现 |
 | `test_preference_profile.py` | 见 `sha256sum` 现算 | 35 项测试（偏好） |
+| `test_preference_status.py` | 见 `sha256sum` 现算 | 12 项测试（偏好三态、失效时段分组） |
 | `samples/preference_profile_sample.json` | 见 `sha256sum` 现算 | 偏好固定样例（input / expected / resolved） |
 
 > 前三行是提交时算的固定值；后三行留「现算」，因为本文件还会随契约微调更新，写死会立刻过期。取法：`sha256sum <文件>`。
@@ -139,7 +140,7 @@ fixture 给的是 `UNAVAILABLE`；按 M3 报告，真实库的 occurrence 表**�
 
 ```bash
 PG_BIN=<pgsql/bin> python tools/m1-context/isolated/run_isolated_verify.py
-# → 35/35 项通过，证据写 isolated/evidence/isolated-db-verification-<日期>.json
+# → 42/42 项通过，证据写 isolated/evidence/isolated-db-verification-<日期>.json
 ```
 
 | 组 | 用例 | 结果 |
@@ -219,3 +220,18 @@ PG_BIN=<pgsql/bin> python tools/m1-context/isolated/run_schema_paths.py
 - 只在**本地隔离 PostgreSQL** 验证。**正式库执行次数仍为 0**，未对正式库做任何 DDL。
 - 本地底座 `auth.uid()` 由 session 变量模拟，无真 JWT 校验、无 PostgREST。
 - 类型冲突、无默认值的非空列这两类**故意不自动修**：自动猜会改坏真实数据，宁可阻断并报出来。
+
+## 九、M0 三项冻结口径落地（2026-11-29 14:14 令）
+
+| 口径 | 落地内容 | 状态 |
+|---|---|---|
+| 偏好 `status` 三态 | `preference_profiles.status`（`unset`/`active`/`cleared`）+ check 约束；写入按 `cleared` 时内容真清空；读取回带 `preference_status` | **PASS（隔离库）** |
+| 计时 `is_temporary` | 新表列 `timer_sessions.is_temporary boolean not null default false`；历史记录一律 false，不按 tag 猜、不批量改写 | **PASS（隔离库）** |
+| 时长范围 | 新写超范围拒绝（`INVALID_SLOT_RANGE` / `CHECK_VIOLATION`）；历史超范围**原样保留**，读侧分到 `invalid_slots`，不进 `usable_slots` | **PASS（隔离库，标记层）**；P50/P90 排除统计属 M2 侧 |
+
+**既有数据映射（可复验）**：`slots` 非空 → `active`；空记录无清空证据 → 保持 `unset`。
+M0 明确「不得擅自映射为 cleared」，实现里没有做这个映射。
+复验 SQL：`isolated/07_preference_status.sql` 的 S1–S5；Python 侧 `test_preference_status.py` 12 项。
+
+**两个 `status` 必须分开**：`status` 是写入/读取结果（`ok`/`unconfirmed`/`absent`），
+`preference_status` 是生命周期（`unset`/`active`/`cleared`）。合用一个键会让「已清空」被当成「读取成功」。
