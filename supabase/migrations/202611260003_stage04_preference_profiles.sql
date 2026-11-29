@@ -57,6 +57,31 @@ begin
   end if;
 end $$;
 
+-- C) 偏好状态（M0 2026-11-29 14:14 冻结口径）：unset / active / cleared
+--    为什么要这一列：只有无记录/有记录两种状态时，「用户主动清空」与「从未设置」无法区分。
+alter table public.preference_profiles
+  add column if not exists status text not null default 'unset';
+
+-- 既有数据映射（不丢数据、不擅自判 cleared）：
+--   有偏好内容 → active；空记录没有清空证据 → 保持 unset。
+update public.preference_profiles
+   set status = 'active'
+ where status = 'unset'
+   and jsonb_array_length(coalesce(preferred_slots, '[]'::jsonb)) > 0;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.preference_profiles'::regclass
+      and conname = 'preference_profiles_status_check'
+  ) then
+    alter table public.preference_profiles
+      add constraint preference_profiles_status_check
+      check (status in ('unset', 'active', 'cleared'));
+  end if;
+end $$;
+
 comment on table public.preference_profiles is
   'Stage 04 module 01 storage contract. Semantics/collection belong to M2.';
 comment on column public.preference_profiles.preferred_slots is
