@@ -100,28 +100,26 @@ jobs:
   #    注意：这些步骤在提交时没有本地预跑过（开发机无 Flutter SDK）。
   #    首次运行结果以 CI 输出为准；若红，属仓库现状，需单独一次修复提交。
   # ---------------------------------------------------------------
-  flutter:
-    name: Flutter 格式 / 分析 / 测试
+  flutter-format:
+    name: Flutter 代码格式
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+      - run: dart format --output=none --set-exit-if-changed lib test
 
-      - name: 版本信息
-        run: flutter --version
-
-      - name: 依赖
-        run: flutter pub get
-
-      - name: 代码格式（不允许未格式化提交）
-        run: dart format --output=none --set-exit-if-changed lib test
-
-      - name: 静态分析
-        run: flutter analyze
-
-      - name: 单元测试
-        run: flutter test --reporter expanded
+  flutter-app:
+    name: Flutter 分析 / 测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test --reporter expanded
