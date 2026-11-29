@@ -1,0 +1,127 @@
+name: CI
+
+# 最小可用 CI。目的：让「CI 全绿」这句话有可判定对象。
+# 现状：本仓库此前没有任何 CI 配置，check runs = 0，因此「无检查」既不能算绿也不能算红。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------
+  # 1. M1 数据层契约测试（纯标准库，无外部依赖）
+  # ---------------------------------------------------------------
+  python-contract:
+    name: M1 契约测试 (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 跑 tools/m1-context 全部测试
+        working-directory: tools/m1-context
+        run: |
+          python -m unittest discover -p 'test_*.py' -v
+
+  # ---------------------------------------------------------------
+  # 2. SQL 迁移：真起一个 PostgreSQL，把迁移从头执行并验证三条路径
+  # ---------------------------------------------------------------
+  sql-migrations:
+    name: SQL 迁移与 schema 路径 (PostgreSQL 17)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: postgres
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPORT: "5432"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 psql 客户端
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: 确认数据库可用
+        run: psql -d postgres -c 'select version();'
+
+      - name: 三条 schema 路径（空库 / 旧库升级 / 失败即阻断）
+        working-directory: tools/m1-context/isolated
+        run: python run_schema_paths.py --pg-bin /usr/bin --port 5432
+
+      - name: 正反向往返（前滚 → 倒序回滚 → 重放）
+        working-directory: tools/m1-context/isolated
+        run: python run_rollback_roundtrip.py --pg-bin /usr/bin --port 5432
+
+      - name: 隔离库行为验证（RLS / 幂等 / 权限 / 排期 / 完整链路 / 偏好三态）
+        working-directory: tools/m1-context/isolated
+        run: python run_isolated_verify.py --pg-bin /usr/bin --port 5432
+
+      - name: 上传验证证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-evidence
+          path: tools/m1-context/isolated/evidence/
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------
+  # 3. Flutter 侧：格式 / 静态分析 / 测试
+  #    注意：这些步骤在提交时没有本地预跑过（开发机无 Flutter SDK）。
+  #    首次运行结果以 CI 输出为准；若红，属仓库现状，需单独一次修复提交。
+  # ---------------------------------------------------------------
+  flutter:
+    name: Flutter 格式 / 分析 / 测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: 版本信息
+        run: flutter --version
+
+      - name: 依赖
+        run: flutter pub get
+
+      - name: 代码格式（不允许未格式化提交）
+        run: dart format --output=none --set-exit-if-changed lib test
+
+      - name: 静态分析
+        run: flutter analyze
+
+      - name: 单元测试
+        run: flutter test --reporter expanded
