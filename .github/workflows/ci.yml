@@ -111,8 +111,10 @@ jobs:
           cache: true
       - run: dart format --output=none --set-exit-if-changed lib test
 
-  flutter-app:
-    name: Flutter 分析 / 测试
+  # 三个 Flutter 检查拆成三个 job：任一项红都不遮住其余两项，
+  # 否则「第一个失败 → 后两个 skipped」，等于用一次失败换掉两项真实结论。
+  flutter-analyze:
+    name: Flutter 静态分析
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,4 +124,15 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze
+
+  flutter-test:
+    name: Flutter 单元测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
       - run: flutter test --reporter expanded
