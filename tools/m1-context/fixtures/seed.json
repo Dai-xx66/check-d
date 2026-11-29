@@ -11,10 +11,30 @@
     }
   ],
   "courses": [
-    { "id": "c-data-structure", "name": "数据结构", "status": "active", "deleted_at": null },
-    { "id": "c-physics", "name": "大学物理", "status": "active", "deleted_at": null },
-    { "id": "c-ielts-writing", "name": "IELTS写作", "status": "active", "deleted_at": null },
-    { "id": "c-archived", "name": "已归档课程", "status": "archived", "deleted_at": null }
+    {
+      "id": "c-data-structure",
+      "name": "数据结构",
+      "status": "active",
+      "deleted_at": null
+    },
+    {
+      "id": "c-physics",
+      "name": "大学物理",
+      "status": "active",
+      "deleted_at": null
+    },
+    {
+      "id": "c-ielts-writing",
+      "name": "IELTS写作",
+      "status": "active",
+      "deleted_at": null
+    },
+    {
+      "id": "c-archived",
+      "name": "已归档课程",
+      "status": "archived",
+      "deleted_at": null
+    }
   ],
   "course_schedule_rules": [
     {
@@ -40,7 +60,26 @@
       "start_week": null,
       "end_week": null,
       "interval_weeks": null,
-      "week_numbers": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+      "week_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
       "deleted_at": null
     },
     {
@@ -71,20 +110,72 @@
     }
   ],
   "tasks": [
-    { "id": "t-lab-report", "name": "实验报告", "type": "one_time", "status": "active", "deleted_at": null },
-    { "id": "t-vocab", "name": "背单词", "type": "long_term", "status": "active", "deleted_at": null },
-    { "id": "t-done", "name": "已完成的作业", "type": "one_time", "status": "active", "deleted_at": null },
-    { "id": "t-archived", "name": "已归档任务", "type": "one_time", "status": "archived", "deleted_at": null }
+    {
+      "id": "t-lab-report",
+      "name": "实验报告",
+      "type": "one_time",
+      "status": "active",
+      "deleted_at": null
+    },
+    {
+      "id": "t-vocab",
+      "name": "背单词",
+      "type": "long_term",
+      "status": "active",
+      "deleted_at": null
+    },
+    {
+      "id": "t-done",
+      "name": "已完成的作业",
+      "type": "one_time",
+      "status": "active",
+      "deleted_at": null
+    },
+    {
+      "id": "t-archived",
+      "name": "已归档任务",
+      "type": "one_time",
+      "status": "archived",
+      "deleted_at": null
+    }
   ],
   "one_time_reminders": [
-    { "task_id": "t-lab-report", "planned_date": "2026-11-26", "due_date": "2026-11-27", "due_at": null, "available_from": "2026-11-25", "deleted_at": null },
-    { "task_id": "t-done", "planned_date": "2026-11-26", "due_date": "2026-11-26", "due_at": null, "available_from": null, "deleted_at": null }
+    {
+      "task_id": "t-lab-report",
+      "planned_date": "2026-11-26",
+      "due_date": "2026-11-27",
+      "due_at": null,
+      "available_from": "2026-11-25",
+      "deleted_at": null,
+      "completed_at": null
+    },
+    {
+      "task_id": "t-done",
+      "planned_date": "2026-11-26",
+      "due_date": "2026-11-26",
+      "due_at": null,
+      "available_from": null,
+      "deleted_at": null,
+      "completed_at": "2026-11-26T10:00:00Z"
+    }
   ],
   "long_term_tasks": [
-    { "task_id": "t-vocab", "check_mode": "timed", "target_duration_seconds": 3600, "target_days": null, "deleted_at": null }
+    {
+      "task_id": "t-vocab",
+      "check_mode": "timed",
+      "target_duration_seconds": 3600,
+      "target_days": null,
+      "deleted_at": null
+    }
   ],
   "task_completions": [
-    { "task_id": "t-done", "is_success": true, "local_date": "2026-11-26", "timezone": "Asia/Shanghai", "deleted_at": null }
+    {
+      "task_id": "t-done",
+      "is_success": true,
+      "local_date": "2026-11-26",
+      "timezone": "Asia/Shanghai",
+      "deleted_at": null
+    }
   ],
   "occurrences_available": false,
   "occurrences_cover_window": false

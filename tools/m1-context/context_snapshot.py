@@ -256,8 +256,17 @@ def build_snapshot(
     # ---------- 任务与负荷 ----------
     reminder_by_task = {r["task_id"]: r for r in one_time_reminders if not r.get("deleted_at")}
     long_by_task = {t["task_id"]: t for t in long_term_tasks if not t.get("deleted_at")}
-    completed_ids = {c["task_id"] for c in completions
-                     if c.get("is_success") and not c.get("deleted_at")}
+    # 完成态按任务类型从各自权威来源读（与 SQL 同语义）：
+    #   · 单次任务 → one_time_reminders.completed_at
+    #   · 周期任务 → task_completions 里窗口内 is_success 的那条
+    # 计时记录不参与完成判定：跑过计时器不等于做完了，否则负荷会凭空减少。
+    completed_in_window: set[str] = set()
+    for c in completions:
+        if not c.get("is_success") or c.get("deleted_at"):
+            continue
+        d = _parse_date(c.get("local_date"))
+        if d is not None and start <= d <= through:
+            completed_in_window.add(c["task_id"])
 
     task_rows: list[dict[str, Any]] = []
     known = unknown_n = open_n = 0
@@ -294,7 +303,10 @@ def build_snapshot(
 
         seconds = (long_row or {}).get("target_duration_seconds")
         estimated = None if seconds is None else (int(seconds) + 59) // 60
-        done = task["id"] in completed_ids
+        if task["type"] == "one_time":
+            done = reminder is not None and reminder.get("completed_at") is not None
+        else:
+            done = task["id"] in completed_in_window
 
         task_rows.append({
             "task_id": task["id"],

@@ -200,15 +200,24 @@ begin
   where end_minute - start_minute >= 5;   -- 小于 5 分钟的碎片不算可用窗口
 
   -- ---------- 任务与负荷 ----------
+  -- 完成态按任务类型从**各自的权威来源**读（2026-11-29 按 M0 最终验收要求修正）：
+  --   · 单次任务：one_time_reminders.completed_at —— 用户勾选完成时写在这里
+  --   · 周期任务：task_completions —— 按天记录，只认窗口内 is_success 的那条
+  -- 计时记录（timer_sessions）**不参与**完成判定：跑过计时器不等于做完了，
+  -- 把计时当完成会让负荷凭空减少。
   with open_tasks as (
     select t.id, t.name, t.type,
            ot.planned_date, ot.due_date, ot.due_at, ot.available_from,
            lt.target_duration_seconds,
-           exists (
-             select 1 from public.task_completions tc
-             where tc.task_id = t.id and tc.user_id = v_user
-               and tc.deleted_at is null and tc.is_success
-           ) as completed
+           case
+             when t.type = 'one_time' then (ot.completed_at is not null)
+             else exists (
+               select 1 from public.task_completions tc
+               where tc.task_id = t.id and tc.user_id = v_user
+                 and tc.deleted_at is null and tc.is_success
+                 and tc.local_date between p_from and p_through
+             )
+           end as completed
     from public.tasks t
     left join public.one_time_reminders ot on ot.task_id = t.id
     left join public.long_term_tasks   lt on lt.task_id = t.id

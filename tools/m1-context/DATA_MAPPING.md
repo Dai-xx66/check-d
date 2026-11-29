@@ -67,7 +67,7 @@
 | `task_id` / `name` | `tasks.id` / `tasks.name` |
 | `type` | `tasks.type`（`long_term` \| `one_time`） |
 | `due_date` / `due_at` / `planned_date` / `available_from` | `one_time_reminders` 同名列（仅单次任务） |
-| `completed` | 存在 `task_completions` 行：`task_id` 匹配、`user_id` 匹配、`deleted_at is null`、`is_success = true` |
+| `completed` | **按任务类型从各自权威来源读**（2026-11-29 修正）：单次任务看 `one_time_reminders.completed_at is not null`；周期任务看 `task_completions` 里 `local_date` 落在窗口内、`is_success = true`、未删除的那条。**`timer_sessions` 不参与**——跑过计时器不等于做完了 |
 | `estimated_minutes` | `long_term_tasks.target_duration_seconds / 60`（向上取整） |
 | `estimated_status` | 有上面那列 → `known`；否则 `unknown` |
 
@@ -165,7 +165,8 @@ auth.users
   └─ tasks
         ├─ long_term_tasks ───────────→ estimated_minutes（仅长期任务）
         ├─ one_time_reminders ────────→ due_date / due_at / planned_date
-        ├─ task_completions ──────────→ completed
+        ├─ one_time_reminders.completed_at → completed（单次）
+        ├─ task_completions ──────────→ completed（周期，窗口内 is_success）
         └─ timer_sessions ────────────→ （不参与快照；只作 M2 行为统计原料）
   └─ behavior_events（本 PR 新增）───→ 事件查询
   └─ agent_task_occurrence_snapshots（M3，可能未建）→ freshness.task_occurrences
@@ -181,11 +182,11 @@ auth.users
 
 | # | 现象 | 为什么不改 | 需要谁 |
 |---|---|---|---|
-| 1 | 单次任务的完成事实有两个来源：`task_completions.is_success` 与 `one_time_reminders.completed_at`。当前只认前者 | 改成「两源任一即完成」会改变「完成事实」的定义。若 App 标记完成时只写 `completed_at`，现在的实现会把已完成任务算成未完成（负荷虚高）；反之若两源会分叉，OR 判断会过度算完成。**两种错法都比不改危险** | M2 确认 App 标记完成时写哪张表、是否两张都写 |
+| ~~1~~ | ~~单次任务的完成事实有两个来源，当前只认 `task_completions`~~ | **已于 2026-11-29 按 M0 最终验收要求修复**：单次读 `completed_at`、周期读窗口内完成记录。修复后单次任务勾选完成能被快照看到，不再出现负荷虚高 | 已闭环，见 `05_completion.sql` 8 项 |
 | 2 | `long_term_tasks.scheduled_minute_of_day` / `reminder_minute_of_day` 未读 | 当前 `tasks` 输出里没有「几点做」这个字段，读了也没处放。若后续要输出建议时段，需要先改契约 | 设计决策，暂不需要 |
 | 3 | 客户端 `course_schedule_rules.time_mode`（`customTime` / 模板节次）在服务端**没有对应列**；服务端只有 `starts_at_minute` / `ends_at_minute` | 说明时间在同步时已被折算成分钟数落库。若用户改了作息模板而规则行没跟着更新，服务端会保留旧时间——那是同步层的问题，不是快照层 | M2（同步逻辑）+ M3（服务端校验） |
 
-第 1 条是**上游依赖**：在 M2 给答案之前，`completed` 字段的准确性只能保证「按 `task_completions` 定义正确」，不能保证「与 App 界面一致」。
+第 1 条已闭环（2026-11-29）。剩余两条仍待 M2：`scheduled_minute_of_day` 的用途、`time_mode` 的同步折算。
 
 ## 九、配套文档
 

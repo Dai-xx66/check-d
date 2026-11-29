@@ -72,6 +72,15 @@ EXPECTATIONS = [
     ("S6b", "事件顺序 接受→开始→完成", "plan_accepted → task_started → task_completed"),
     ("S6c", "同一 plan、实测时长合计 25", "去重后 1 个 plan，actual_minutes 合计 = 25"),
     ("S7", "另一账号读不到这条链", "S7 B 看到的事件数 => 0"),
+    # 完成态语义（05_completion.sql）：单次读 completed_at、周期读完成记录、仅计时不算
+    ("P1", "单次任务未完成时计入负荷", "P1 => completed=false known=30 unknown=2 open=3"),
+    ("P2", "单次任务勾选完成后 open/unknown 各减 1", "P2 => completed=true open=2 unknown=1"),
+    ("P3", "撤销完成回到未完成", "P3 => completed=false known=30 open=3"),
+    ("P4", "仅计时不等于完成", "有 1500 秒计时记录，仍应为 false"),
+    ("P5", "周期任务窗口内完成 → known 归零", "P5 => completed=true known=0"),
+    ("P6", "窗口外的完成记录不算", "P6 => completed=false known=30"),
+    ("P7", "is_success=false 不算完成", "P7 => completed=false known=30"),
+    ("P8", "清空后三个计数回到基线", "P8 => known=30 unknown=2 open=3"),
 ]
 
 
@@ -162,7 +171,7 @@ def main() -> int:
 
     # 4) 行为验证 + 快照验证
     combined = ""
-    for script in ("02_verify.sql", "03_snapshot.sql", "04_full_chain.sql"):
+    for script in ("02_verify.sql", "03_snapshot.sql", "04_full_chain.sql", "05_completion.sql"):
         ok, out = run_file(DB, HERE / script)
         record["steps"].append({"step": script, "ok": ok})
         combined += out
