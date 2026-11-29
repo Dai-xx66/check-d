@@ -5,6 +5,7 @@ import 'package:check_d/core/sync/sync_queue_service.dart';
 import 'package:check_d/features/agent/data/agent_repository.dart';
 import 'package:check_d/features/agent/domain/agent_models.dart';
 import 'package:check_d/features/courses/data/course_repository.dart';
+import 'package:check_d/features/courses/data/semester_repository.dart';
 import 'package:check_d/features/courses/domain/course_models.dart';
 import 'package:check_d/features/schedule/data/day_schedule_repository.dart';
 import 'package:check_d/features/schedule/domain/day_schedule_models.dart';
@@ -539,6 +540,175 @@ void main() {
         (await database.select(database.tagRecords).get()).single.archived,
         isTrue,
       );
+    },
+  );
+
+  AgentOperation schoolCourse(
+    String name, {
+    String semester = '2026-2027学年第一学期',
+    String start = '2026-09-07',
+    String end = '2026-12-25',
+    int weekday = 6,
+  }) => AgentOperation(
+    action: 'create_course',
+    data: {
+      'name': name,
+      'semester': semester,
+      'semesterStartsOn': start,
+      'semesterEndsOn': end,
+      'verifiedSchoolSemester': true,
+      'rules': [
+        {
+          'weekday': weekday,
+          'weekRuleType': 'everyWeek',
+          'startsAtMinute': 540,
+          'endsAtMinute': 600,
+        },
+      ],
+    },
+  );
+
+  test(
+    'verified import previews then creates a shared semester and undoes it',
+    () async {
+      final ready = await agent.prepareProposal(
+        await proposal([
+          schoolCourse('Mathematics'),
+          schoolCourse('English', weekday: 3, semester: '2026—2027学年第1学期'),
+        ]),
+      );
+      expect(ready.warnings, contains(contains('设为当前学期')));
+      expect(await database.select(database.semesterRecords).get(), isEmpty);
+      expect(await database.select(database.courseRecords).get(), isEmpty);
+
+      await agent.applyProposal(ready);
+      final semester =
+          (await database.select(database.semesterRecords).get()).single;
+      expect(semester.totalWeeks, 16);
+      expect(semester.isCurrent, isTrue);
+      final courses = await database.select(database.courseRecords).get();
+      expect(courses.map((course) => course.semesterId), [
+        semester.id,
+        semester.id,
+      ]);
+      final rules = await database
+          .select(database.courseScheduleRuleRecords)
+          .get();
+      expect(rules.singleWhere((rule) => rule.weekday == 6).endWeek, 15);
+      expect(rules.singleWhere((rule) => rule.weekday == 3).endWeek, 16);
+      final operations = await database.select(database.syncOperations).get();
+      expect(
+        operations.any(
+          (op) => op.entityType == 'semesters' && op.entityId == semester.id,
+        ),
+        isTrue,
+      );
+
+      await agent.undoLast();
+      final archived =
+          (await database.select(database.semesterRecords).get()).single;
+      expect(archived.deletedAt, isNotNull);
+      final revertedCourses = await database
+          .select(database.courseRecords)
+          .get();
+      expect(
+        revertedCourses.every((course) => course.deletedAt != null),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'verified import reuses a matching semester and preserves its settings',
+    () async {
+      final semesters = SemesterRepository(
+        database: database,
+        syncQueue: SyncQueueService(database),
+        userId: 'owner-a',
+      );
+      final existing = await semesters.saveSemester(
+        SemesterDraft(
+          name: '2026-2027-1',
+          firstWeekStartDate: DateTime(2026, 9, 7),
+          totalWeeks: 16,
+          isCurrent: true,
+        ),
+      );
+      final ready = await agent.prepareProposal(
+        await proposal([schoolCourse('Mathematics')]),
+      );
+      expect(ready.operations.single.data['semesterId'], existing);
+      expect(ready.warnings, contains(contains('使用已有学期')));
+      await agent.applyProposal(ready);
+      final courses = await database.select(database.courseRecords).get();
+      expect(courses.single.semesterId, existing);
+      await agent.undoLast();
+      final retained =
+          (await database.select(database.semesterRecords).get()).single;
+      expect(retained.id, existing);
+      expect(retained.deletedAt, isNull);
+      expect(retained.isCurrent, isTrue);
+    },
+  );
+
+  test('school import preview shows the actual saved semester dates', () async {
+    final semesters = SemesterRepository(
+      database: database,
+      syncQueue: SyncQueueService(database),
+      userId: 'owner-a',
+    );
+    final existing = await semesters.saveSemester(
+      SemesterDraft(
+        name: '2026 秋季',
+        firstWeekStartDate: DateTime(2026, 9, 7),
+        totalWeeks: 16,
+      ),
+    );
+    final incoming = AgentOperation(
+      action: 'create_course',
+      data: {
+        'schoolCourseImport': true,
+        'semesterId': existing,
+        'name': 'Math',
+        'rules': schoolCourse('Math').data['rules'],
+      },
+    );
+    final ready = await agent.prepareProposal(await proposal([incoming]));
+    final preview = ready.operations.single.data;
+    expect(preview['semesterId'], existing);
+    expect(preview['semester'], '2026 秋季');
+    expect(preview['semesterStartsOn'], '2026-09-07');
+    expect(preview['semesterEndsOn'], '2026-12-27');
+    expect(ready.warnings, contains(contains('设为当前学期')));
+    expect(
+      (await database.select(database.semesterRecords).get()).single.isCurrent,
+      isFalse,
+    );
+    await agent.applyProposal(ready);
+    expect(
+      (await database.select(database.semesterRecords).get()).single.isCurrent,
+      isTrue,
+    );
+    await agent.undoLast();
+    expect(
+      (await database.select(database.semesterRecords).get()).single.isCurrent,
+      isFalse,
+    );
+  });
+
+  test(
+    'verified import refuses conflicting dates before any course write',
+    () async {
+      final incoming = await proposal([
+        schoolCourse('Mathematics'),
+        schoolCourse('English', end: '2027-01-01'),
+      ]);
+      await expectLater(
+        agent.applyProposal(incoming),
+        throwsA(isA<AgentException>()),
+      );
+      expect(await database.select(database.semesterRecords).get(), isEmpty);
+      expect(await database.select(database.courseRecords).get(), isEmpty);
     },
   );
 

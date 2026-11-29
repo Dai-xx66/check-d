@@ -9,9 +9,7 @@ import '../../../core/theme/appearance_controller.dart';
 import '../../../core/theme/appearance_preferences.dart';
 
 class AppearanceSettingsPage extends ConsumerWidget {
-  const AppearanceSettingsPage({this.showIcons = false, super.key});
-
-  final bool showIcons;
+  const AppearanceSettingsPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -21,7 +19,6 @@ class AppearanceSettingsPage extends ConsumerWidget {
     final controller = ref.read(appearanceControllerProvider.notifier);
     return DefaultTabController(
       length: 2,
-      initialIndex: showIcons ? 1 : 0,
       child: Scaffold(
         appBar: AppBar(title: const Text('外观设置')),
         body: Align(

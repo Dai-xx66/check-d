@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:check_d/core/database/app_database.dart';
+import 'package:check_d/core/sync/sync_apply_scope.dart';
 import 'package:check_d/core/sync/sync_queue_service.dart';
 import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
@@ -16,6 +18,34 @@ void main() {
   });
 
   tearDown(() => database.close());
+
+  test('cloud restore suppresses only its own outbox writes', () async {
+    final scope = SyncApplyScope();
+    final scopedQueue = SyncQueueService(database, applyScope: scope);
+    final finishRestore = Completer<void>();
+    Future<void> enqueue(String id) => scopedQueue.enqueue(
+      entityType: 'daily_item_overrides',
+      entityId: id,
+      operation: SyncOperationType.upsert,
+      payload: const {},
+      userId: 'user-a',
+    );
+    final restoring = scope.run(() async {
+      await finishRestore.future;
+      await enqueue('downloaded-override');
+    });
+    try {
+      expect(scope.isApplying, isTrue);
+      await enqueue('local-override');
+    } finally {
+      finishRestore.complete();
+      await restoring;
+    }
+
+    expect(scope.isApplying, isFalse);
+    final writes = await database.select(database.syncOperations).get();
+    expect(writes.map((row) => row.entityId), ['local-override']);
+  });
 
   test(
     'diagnostics only expose failed operations for the requested UID',

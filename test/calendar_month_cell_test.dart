@@ -129,12 +129,21 @@ void main() {
         width: 80,
         height: 71,
         desktop: true,
+        selected: true,
         items: List.generate(5, (index) => item('事项 $index', index: index)),
       ),
     );
+    final bounds = tester.getRect(find.byType(CalendarMonthDayCell));
     final date = tester.getRect(find.text('7'));
     final summary = tester.getRect(find.text('事项 0'));
+    final counter = tester.getRect(find.text('+4'));
+    expect(date.center.dx, closeTo(bounds.center.dx, .01));
+    expect(
+      tester.widget<Text>(find.text('7')).style!.fontSize,
+      greaterThan(14),
+    );
     expect(date.bottom, lessThan(summary.top));
+    expect(summary.bottom, lessThan(counter.top));
     expect(tester.takeException(), isNull);
   });
 }

@@ -49,10 +49,7 @@ class FocusBarChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final maximum = report.buckets.fold<int>(
-      0,
-      (value, bucket) => math.max(value, bucket.focusSeconds),
-    );
+    final maximum = _axisMaximum(report.buckets);
     return SizedBox(
       height: 250,
       child: Row(
@@ -95,12 +92,11 @@ class FocusBarChart extends StatelessWidget {
                                           child: Align(
                                             alignment: Alignment.bottomCenter,
                                             child: FractionallySizedBox(
-                                              heightFactor: maximum == 0
-                                                  ? 0
-                                                  : report
-                                                            .buckets[index]
-                                                            .focusSeconds /
-                                                        maximum,
+                                              heightFactor:
+                                                  report
+                                                      .buckets[index]
+                                                      .focusSeconds /
+                                                  maximum,
                                               child: Container(
                                                 constraints:
                                                     const BoxConstraints(
@@ -253,10 +249,7 @@ class SemesterFocusLineChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final maximum = report.buckets.fold<int>(
-      0,
-      (value, bucket) => math.max(value, bucket.focusSeconds),
-    );
+    final maximum = _axisMaximum(report.buckets);
     final width = math.max(620.0, report.buckets.length * 54.0);
     return SizedBox(
       height: 250,
@@ -392,6 +385,14 @@ class _ChartGrid extends StatelessWidget {
   );
 }
 
+int _axisMaximum(List<TimeBucket> buckets) {
+  final maxSeconds = buckets.fold<int>(
+    0,
+    (highest, bucket) => math.max(highest, bucket.focusSeconds),
+  );
+  return math.max(1, (maxSeconds / 3600).ceil()) * 3600;
+}
+
 class _YAxis extends StatelessWidget {
   const _YAxis({required this.maximum});
 
@@ -399,7 +400,7 @@ class _YAxis extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hours = math.max(1, (maximum / 3600).ceil());
+    final hours = maximum ~/ 3600;
     return Padding(
       padding: const EdgeInsets.only(bottom: 24),
       child: Column(

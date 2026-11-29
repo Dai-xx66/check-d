@@ -7,6 +7,10 @@ import 'package:webview_windows/webview_windows.dart' as windows;
 
 import 'agent_school_browser_contract.dart';
 import 'agent_school_browser_fallback.dart';
+import 'agent_school_navigation.dart';
+
+const _capabilityNote =
+    '请先在网页自行登录，再点「一键提取课表」。若无法自动进入课表页，请手动打开后重试，也可粘贴课表或添加截图。';
 
 AgentSchoolBrowser createSchoolBrowser() => switch (defaultTargetPlatform) {
   TargetPlatform.windows => _WindowsSchoolBrowser(),
@@ -20,8 +24,7 @@ class _MobileSchoolBrowser implements AgentSchoolBrowser {
   @override
   bool get canExtract => true;
   @override
-  String get capabilityNote =>
-      '在下方教务网页自行登录并打开课表，再点击提取。仅提取可见表格；图片、Canvas和跨域框架请改发截图。';
+  String get capabilityNote => _capabilityNote;
   @override
   Future<void> open(Uri url) async {
     validateSchoolUrl(url.toString());
@@ -54,8 +57,12 @@ class _MobileSchoolBrowser implements AgentSchoolBrowser {
     if (controller == null || _disposed) {
       throw const FormatException('请先打开课表网页。');
     }
-    validateSchoolUrl(await controller.currentUrl() ?? '');
-    return controller.runJavaScriptReturningResult(agentSchoolExtractionScript);
+    return readSchoolTimetable(
+      evaluate: controller.runJavaScriptReturningResult,
+      readLocation: controller.currentUrl,
+      navigate: controller.loadRequest,
+      isDisposed: () => _disposed,
+    );
   }
 
   @override
@@ -76,8 +83,7 @@ class _WindowsSchoolBrowser implements AgentSchoolBrowser {
   @override
   bool get canExtract => true;
   @override
-  String get capabilityNote =>
-      'Windows需要WebView2运行库。请在内嵌网页自行登录并打开课表，再点击提取；若学校要求弹窗或不显示表格，请改用导出文件/截图。';
+  String get capabilityNote => _capabilityNote;
   @override
   Future<void> open(Uri url) async {
     validateSchoolUrl(url.toString());
@@ -130,11 +136,15 @@ class _WindowsSchoolBrowser implements AgentSchoolBrowser {
   @override
   Future<Object?> extract() async {
     final controller = _controller;
-    if (controller?.value.isInitialized != true || _disposed) {
+    if (controller == null || !controller.value.isInitialized || _disposed) {
       throw const FormatException('请先打开课表网页。');
     }
-    validateSchoolUrl(_currentUrl ?? '');
-    return controller!.executeScript(agentSchoolExtractionScript);
+    return readSchoolTimetable(
+      evaluate: controller.executeScript,
+      readLocation: () async => _currentUrl,
+      navigate: (url) => controller.loadUrl(url.toString()),
+      isDisposed: () => _disposed,
+    );
   }
 
   @override

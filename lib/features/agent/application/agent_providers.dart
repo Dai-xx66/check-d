@@ -149,7 +149,12 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
     final owner = ref.read(agentOwnerProvider);
     final repository = ref.read(agentRepositoryProvider);
     final gateway = ref.read(agentGatewayProvider);
-    final attachments = [...state.attachments];
+    final schoolTimetables = state.attachments
+        .where((item) => item.kind == '教务课表')
+        .toList();
+    final attachments = schoolTimetables.isEmpty
+        ? [...state.attachments]
+        : schoolTimetables;
     state = state.copyWith(
       busy: true,
       clearError: true,
@@ -169,13 +174,14 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
         ),
       );
       if (!_current(generation, owner)) return false;
-      final proposal = await gateway.propose(
+      final modelProposal = await gateway.propose(
         request: request,
         context: context,
         history: workspace.messages,
         attachments: attachments,
       );
       if (!_current(generation, owner)) return false;
+      final proposal = _checkSchoolImport(modelProposal, request, attachments);
       final prepared = proposal.hasChanges
           ? await repository.prepareProposal(proposal)
           : proposal;
@@ -229,6 +235,83 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
     }
   }
 
+  AgentProposal _checkSchoolImport(
+    AgentProposal proposal,
+    String request,
+    List<AgentAttachment> attachments,
+  ) {
+    final schoolAttachments = attachments.where((item) => item.kind == '教务课表');
+    final isSchoolImport = schoolAttachments.isNotEmpty;
+    final source = [
+      request,
+      ...schoolAttachments.map((item) => item.text),
+    ].join('\n');
+    final operations = <AgentOperation>[];
+    var needsTermDates = false;
+    var containsOtherChanges = false;
+    for (final operation in proposal.operations) {
+      final data = Map<String, Object?>.of(operation.data)
+        ..remove('verifiedSchoolSemester')
+        ..remove('schoolCourseImport');
+      if (isSchoolImport) {
+        if (operation.action != 'create_course') {
+          containsOtherChanges = true;
+        } else if (data['semesterId'] is! String ||
+            (data['semesterId'] as String).trim().isEmpty) {
+          final named = data['semester'];
+          if (named is String &&
+              named.trim().isNotEmpty &&
+              _containsTermDate(source, data['semesterStartsOn']) &&
+              _containsTermDate(source, data['semesterEndsOn'])) {
+            data['verifiedSchoolSemester'] = true;
+          } else {
+            needsTermDates = true;
+          }
+        }
+      }
+      if (isSchoolImport && operation.action == 'create_course') {
+        data['schoolCourseImport'] = true;
+      }
+      operations.add(
+        AgentOperation(
+          action: operation.action,
+          entityId: operation.entityId,
+          data: data,
+        ),
+      );
+    }
+    final needsReview = needsTermDates || containsOtherChanges;
+    return AgentProposal(
+      id: proposal.id,
+      contextRevision: proposal.contextRevision,
+      reply: needsReview ? '课表草稿还需要核对。' : proposal.reply,
+      operations: needsReview ? const [] : operations,
+      questions: [
+        ...proposal.questions,
+        if (needsTermDates) '请补充学年、学期名称、第一周起始日期和学期结束日期，或告诉我应使用哪个已设置的学期。',
+        if (containsOtherChanges) '重新提取时请只新增本次课表里的课程。现有课程可以在课程管理中另行调整。',
+      ],
+      warnings: proposal.warnings,
+    );
+  }
+
+  bool _containsTermDate(String source, Object? value) {
+    if (value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
+      return false;
+    }
+    final date = DateTime.tryParse(value);
+    if (date == null || date.toIso8601String().split('T').first != value) {
+      return false;
+    }
+    final year = date.year;
+    final month = date.month;
+    final day = date.day;
+    return RegExp(
+      '(?<!\\d)$year\\s*(?:[-/.]|年)\\s*0?$month'
+      '\\s*(?:[-/.]|月)\\s*0?$day(?!\\d)',
+    ).hasMatch(source);
+  }
+
   Future<void> preview(List<AgentOperation> operations, String reply) async {
     if (state.busy) return;
     final generation = _generation;
@@ -272,7 +355,12 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
       state = state.copyWith(
         busy: false,
         clearPending: true,
-        attachments: const [],
+        attachments:
+            proposal.operations.any(
+              (operation) => operation.data['schoolCourseImport'] == true,
+            )
+            ? state.attachments.where((item) => item.kind != '教务课表').toList()
+            : const [],
         appliedSummary: result.summary,
       );
       return result;

@@ -8,6 +8,7 @@ import '../../../core/platform/desktop_mini_window.dart';
 import '../../../shared/widgets/check_d_design.dart';
 import '../../../shared/widgets/mascot.dart';
 import '../../../shared/widgets/app_brand_icon.dart';
+import '../../agent/presentation/agent_page.dart';
 import '../../calendar/presentation/calendar_page.dart';
 import '../../courses/presentation/course_form_page.dart';
 import '../../courses/presentation/course_list_page.dart';
@@ -58,19 +59,16 @@ class _AppShellState extends ConsumerState<AppShell> {
             destinations: _destinations,
             page: _pages[_selectedIndex],
             onDestinationSelected: _selectDestination,
-            onCreateCourse: _createCourse,
-            onCreateRecurring: _createRecurring,
-            onCreateOneTime: _createOneTime,
+            onAdd: _showCreateMenu,
             onStartFocus: _startQuickFocus,
             onOpenMiniWindow: _openMiniWindow,
-            onOpenSettings: () => _selectDestination(3),
           );
         }
         return _MobileShell(
           selectedIndex: _selectedIndex,
           page: _pages[_selectedIndex],
           onDestinationSelected: _selectDestination,
-          onAdd: _showCreateSheet,
+          onAdd: _showCreateMenu,
         );
       },
     );
@@ -84,80 +82,99 @@ class _AppShellState extends ConsumerState<AppShell> {
     ownerId: ref.read(currentDataOwnerProvider),
   );
 
-  Future<void> _showCreateSheet() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height * .82,
-          ),
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-              20,
-              0,
-              20,
-              24 + MediaQuery.viewInsetsOf(context).bottom,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  '创建什么？',
-                  style: Theme.of(
-                    context,
-                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 16),
-                _CreateOption(
-                  icon: CheckDIconType.course,
-                  color: AppColors.blueMist,
-                  title: '添加课程',
-                  subtitle: '课程会出现在今日时间轴，不参与打卡和专注统计',
-                  onTap: () => _openCourseForm(context),
-                ),
-                const SizedBox(height: 10),
-                _CreateOption(
-                  icon: CheckDIconType.course,
-                  color: AppColors.lavender,
-                  title: '课程管理',
-                  subtitle: '编辑课程安排或归档旧课程',
-                  onTap: () => _openCourseList(context),
-                ),
-                const SizedBox(height: 10),
-                _CreateOption(
-                  icon: CheckDIconType.recurring,
-                  color: AppColors.primary,
-                  title: '周期任务',
-                  subtitle: '计时记录与完成状态独立',
-                  onTap: () => _openLongTermForm(context),
-                ),
-                const SizedBox(height: 10),
-                _CreateOption(
-                  icon: CheckDIconType.timer,
-                  color: AppColors.orange,
-                  title: '临时计时',
-                  subtitle: '记录一段不属于任务的专注时间',
-                  onTap: () => _openAdHocTimer(context),
-                ),
-                const SizedBox(height: 10),
-                _CreateOption(
-                  icon: CheckDIconType.oneOff,
-                  color: AppColors.orange,
-                  title: '单次事项',
-                  subtitle: '会议、截止日期或临时事项',
-                  onTap: () => _openOneTimeForm(context),
-                ),
-              ],
-            ),
+  Future<void> _showCreateMenu() => showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: .36),
+    builder: (context) => Dialog(
+      alignment: Alignment.center,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      constraints: const BoxConstraints(maxWidth: 540),
+      clipBehavior: Clip.antiAlias,
+      backgroundColor: AppColors.background,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * .82,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '创建什么？',
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭新建菜单',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              _CreateOption(
+                icon: CheckDIconType.course,
+                color: AppColors.blueMist,
+                title: '添加课程',
+                subtitle: '手动填写一门课程的名称与排课时间',
+                onTap: () => _openCourseForm(context),
+              ),
+              const SizedBox(height: 10),
+              _CreateOption(
+                icon: CheckDIconType.course,
+                color: AppColors.blueMist,
+                title: '智能导入课表',
+                subtitle: '从学校教务网页提取课程，核对后写入日历',
+                onTap: () {
+                  Navigator.of(context).pop();
+                  openCheckDCourseImport(this.context, ref);
+                },
+              ),
+              const SizedBox(height: 10),
+              _CreateOption(
+                icon: CheckDIconType.course,
+                color: AppColors.lavender,
+                title: '课程管理',
+                subtitle: '编辑课程安排或归档旧课程',
+                onTap: () => _openCourseList(context),
+              ),
+              const SizedBox(height: 10),
+              _CreateOption(
+                icon: CheckDIconType.recurring,
+                color: AppColors.primary,
+                title: '周期任务',
+                subtitle: '计时记录与完成状态独立',
+                onTap: () => _openLongTermForm(context),
+              ),
+              const SizedBox(height: 10),
+              _CreateOption(
+                icon: CheckDIconType.timer,
+                color: AppColors.orange,
+                title: '临时计时',
+                subtitle: '记录一段不属于任务的专注时间',
+                onTap: () => _openAdHocTimer(context),
+              ),
+              const SizedBox(height: 10),
+              _CreateOption(
+                icon: CheckDIconType.oneOff,
+                color: AppColors.orange,
+                title: '单次事项',
+                subtitle: '会议、截止日期或临时事项',
+                onTap: () => _openOneTimeForm(context),
+              ),
+            ],
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
 
   void _openLongTermForm(BuildContext sheetContext) {
     Navigator.of(sheetContext).pop();
@@ -191,24 +208,6 @@ class _AppShellState extends ConsumerState<AppShell> {
     Navigator.of(sheetContext).pop();
     Navigator.of(context).push<void>(
       checkDPageRoute(builder: (context) => const AdHocTimerFormPage()),
-    );
-  }
-
-  void _createCourse() {
-    Navigator.of(
-      context,
-    ).push<void>(MaterialPageRoute(builder: (_) => const CourseFormPage()));
-  }
-
-  void _createRecurring() {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => const RecurringTaskFormPage()),
-    );
-  }
-
-  void _createOneTime() {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => const OneTimeReminderFormPage()),
     );
   }
 
@@ -475,6 +474,7 @@ class _MobileNavItem extends StatelessWidget {
       label: label,
       child: CheckDPressable(
         pressedScale: .97,
+        borderRadius: BorderRadius.circular(20),
         onTap: onTap,
         child: AnimatedSlide(
           duration: reducedMotion ? Duration.zero : AppMotion.standard,
@@ -519,24 +519,18 @@ class _DesktopShell extends StatelessWidget {
     required this.destinations,
     required this.page,
     required this.onDestinationSelected,
-    required this.onCreateCourse,
-    required this.onCreateRecurring,
-    required this.onCreateOneTime,
+    required this.onAdd,
     required this.onStartFocus,
     required this.onOpenMiniWindow,
-    required this.onOpenSettings,
   });
 
   final int selectedIndex;
   final List<_Destination> destinations;
   final Widget page;
   final ValueChanged<int> onDestinationSelected;
-  final VoidCallback onCreateCourse;
-  final VoidCallback onCreateRecurring;
-  final VoidCallback onCreateOneTime;
+  final VoidCallback onAdd;
   final VoidCallback onStartFocus;
   final VoidCallback onOpenMiniWindow;
-  final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -551,15 +545,20 @@ class _DesktopShell extends StatelessWidget {
                 selectedIndex: selectedIndex,
                 destinations: destinations,
                 onDestinationSelected: onDestinationSelected,
-                onCreateCourse: onCreateCourse,
-                onCreateRecurring: onCreateRecurring,
-                onCreateOneTime: onCreateOneTime,
+                onAdd: onAdd,
                 onStartFocus: onStartFocus,
                 onOpenMiniWindow: onOpenMiniWindow,
-                onOpenSettings: onOpenSettings,
               ),
               const SizedBox(width: 16),
-              Expanded(child: page),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1280),
+                    child: page,
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -573,23 +572,17 @@ class _DesktopSidebar extends StatelessWidget {
     required this.selectedIndex,
     required this.destinations,
     required this.onDestinationSelected,
-    required this.onCreateCourse,
-    required this.onCreateRecurring,
-    required this.onCreateOneTime,
+    required this.onAdd,
     required this.onStartFocus,
     required this.onOpenMiniWindow,
-    required this.onOpenSettings,
   });
 
   final int selectedIndex;
   final List<_Destination> destinations;
   final ValueChanged<int> onDestinationSelected;
-  final VoidCallback onCreateCourse;
-  final VoidCallback onCreateRecurring;
-  final VoidCallback onCreateOneTime;
+  final VoidCallback onAdd;
   final VoidCallback onStartFocus;
   final VoidCallback onOpenMiniWindow;
-  final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -651,7 +644,7 @@ class _DesktopSidebar extends StatelessWidget {
           ),
         const SizedBox(height: 24),
         FilledButton.icon(
-          onPressed: onCreateRecurring,
+          onPressed: onAdd,
           icon: CheckDIcon(CheckDIconType.add, color: AppColors.onPrimary),
           label: const Text('新建'),
           style: FilledButton.styleFrom(
@@ -662,33 +655,6 @@ class _DesktopSidebar extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
-        Padding(
-          padding: EdgeInsets.symmetric(horizontal: 8),
-          child: Text(
-            '快速创建',
-            style: TextStyle(
-              fontSize: 12,
-              color: AppColors.muted,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-        const SizedBox(height: 5),
-        _DesktopCreateLink(
-          icon: CheckDIconType.course,
-          label: '添加课程',
-          onTap: onCreateCourse,
-        ),
-        _DesktopCreateLink(
-          icon: CheckDIconType.recurring,
-          label: '周期任务',
-          onTap: onCreateRecurring,
-        ),
-        _DesktopCreateLink(
-          icon: CheckDIconType.oneOff,
-          label: '单次事项',
-          onTap: onCreateOneTime,
-        ),
         _DesktopCreateLink(
           icon: CheckDIconType.timer,
           label: '立即开始计时',
@@ -741,12 +707,6 @@ class _DesktopSidebar extends StatelessWidget {
               ),
             ],
           ),
-        ),
-        Divider(color: AppColors.border),
-        _DesktopCreateLink(
-          icon: CheckDIconType.settings,
-          label: '设置',
-          onTap: onOpenSettings,
         ),
       ],
     ),

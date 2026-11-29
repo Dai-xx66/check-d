@@ -1,7 +1,7 @@
 name: check_d
 description: A cross-platform habit check-in and time tracking app.
 publish_to: none
-version: 0.1.0+1
+version: 0.1.2+3
 
 environment:
   sdk: ">=3.9.0 <4.0.0"

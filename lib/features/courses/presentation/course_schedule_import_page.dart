@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 
+import '../../agent/presentation/agent_page.dart';
 import '../application/course_providers.dart';
 import '../data/course_schedule_recognizer.dart';
 import '../domain/course_models.dart';
@@ -58,16 +59,28 @@ class _CourseScheduleImportPageState
         : templates
               .where((item) => item.id == semester!.scheduleTemplateId)
               .firstOrNull;
+    final sidePadding = ((MediaQuery.sizeOf(context).width - 880) / 2)
+        .clamp(20.0, double.infinity)
+        .toDouble();
     return Scaffold(
       appBar: AppBar(title: const Text('导入课程')),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 36),
+        padding: EdgeInsets.fromLTRB(sidePadding, 16, sidePadding, 36),
         children: [
           Text(
             '选择导入方式后，课程都会先进入可修改的草稿；确认后才会写入课程。',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 14),
+          Text('智能体导入', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          _ImportEntry(
+            icon: Icons.auto_awesome_outlined,
+            title: '智能导入课表',
+            subtitle: '从学校教务网页提取课程，核对后写入日历',
+            onTap: () => openCheckDCourseImport(context, ref),
+          ),
+          const SizedBox(height: 16),
           Text('快速导入', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           _ImportEntry(
@@ -361,6 +374,7 @@ class _ImportEntry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
+    clipBehavior: Clip.antiAlias,
     child: ListTile(
       leading: CircleAvatar(
         backgroundColor: Theme.of(context).colorScheme.primaryContainer,

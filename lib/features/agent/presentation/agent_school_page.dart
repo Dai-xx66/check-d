@@ -155,7 +155,7 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Text(
-                                    '登录、提取、检查，再添加',
+                                    '登录学校网站，提取课表',
                                     style: theme.textTheme.titleMedium,
                                   ),
                                 ),
@@ -163,7 +163,7 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
                             ),
                             const SizedBox(height: 12),
                             const Text(
-                              '你直接在学校网页登录，CheckD不收集账号密码。提取只读取可见表格，不读取登录表单、Cookie或浏览器存储。检查后添加到对话，点击发送才会提交。',
+                              '账号密码只在学校网页输入。课表内容先留在本机，核对并点击「AI 提取课程」后才会发送给小羊。',
                             ),
                             const SizedBox(height: 12),
                             Text(
@@ -226,14 +226,31 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
                                       icon: const Icon(
                                         Icons.table_view_outlined,
                                       ),
-                                      label: const Text('提取当前课表'),
+                                      label: const Text('一键提取课表'),
                                     ),
                                 ],
                               ),
-                              if (_busy)
+                              if (_opened && _browser.canExtract)
                                 const Padding(
-                                  padding: EdgeInsets.only(top: 16),
-                                  child: LinearProgressIndicator(),
+                                  padding: EdgeInsets.only(top: 12),
+                                  child: Text(
+                                    '登录后点「一键提取课表」。如果没找到，请在学校网页打开「我的课表」「学生课表」或同类页面，再试一次。',
+                                  ),
+                                ),
+                              if (_busy)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 16),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Text(
+                                        _opened ? '正在查找并提取课表…' : '正在打开学校网页…',
+                                      ),
+                                      const SizedBox(height: 8),
+                                      const LinearProgressIndicator(),
+                                    ],
+                                  ),
                                 ),
                               if (_error != null)
                                 Padding(
@@ -271,7 +288,7 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
                             Text('检查课表内容', style: theme.textTheme.titleMedium),
                             const SizedBox(height: 8),
                             const Text(
-                              '也可以直接粘贴课表文本或HTML。请删除姓名、学号等无关信息，保留日期范围、周次、课程名、星期和起止时间。',
+                              '也可以直接粘贴课表文本或HTML。请删除姓名、学号等无关信息，保留学年、学期、第一周日期、学期结束日期、周次和上课时间。',
                             ),
                             if (_truncated)
                               Padding(

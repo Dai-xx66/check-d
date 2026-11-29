@@ -33,6 +33,17 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('CheckD 智能体'), findsOneWidget);
         expect(find.text('先说说，你想完成什么？'), findsOneWidget);
+        await tester.tap(find.text('在 WorkBuddy 使用 CheckD'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('CheckD 专属专家'), findsOneWidget);
+        await tester.tap(find.text('知道了'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('智能导入课表'));
+        await tester.pumpAndSettle();
+        expect(find.text('导入教务课表'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(gateway.calls, 0);
         expect(tester.takeException(), isNull);
 
         await tester.enterText(
@@ -55,6 +66,67 @@ void main() {
       },
     );
   }
+
+  testWidgets('school import verifies semester dates and asks before writing', (
+    tester,
+  ) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final repository = _FakeRepository(database);
+    final gateway = _FakeGateway()
+      ..operations = const [
+        AgentOperation(
+          action: 'create_course',
+          data: {
+            'name': '高等数学',
+            'semester': '2026-2027学年第一学期',
+            'semesterStartsOn': '2026-09-07',
+            'semesterEndsOn': '2027-01-08',
+          },
+        ),
+      ];
+    addTearDown(() async {
+      await repository.close();
+      await database.close();
+    });
+    await tester.pumpWidget(_host(repository, gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('智能导入课表'));
+    await tester.pumpAndSettle();
+    final preview = find.byKey(const ValueKey('school-preview'));
+    await tester.ensureVisible(preview);
+    await tester.enterText(preview, '2026-2027学年第一学期\n周一 高等数学');
+    await tester.pumpAndSettle();
+    final attach = find.text('添加到本次对话');
+    await tester.ensureVisible(attach);
+    await tester.tap(attach);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, 0);
+    await tester.tap(find.text('AI 提取课程'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请补充学年'), findsOneWidget);
+    expect(find.byKey(const ValueKey('agent-confirm')), findsNothing);
+    expect(repository.applies, 0);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('agent-composer')),
+      '第一周从 2026 年 9 月 7 日开始，学期结束日期为 2027/1/8。',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('agent-send')));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(AgentPage)),
+    );
+    final operation = container
+        .read(agentInteractionProvider)
+        .pending!
+        .operations
+        .single;
+    expect(operation.data['verifiedSchoolSemester'], isTrue);
+    expect(operation.data['schoolCourseImport'], isTrue);
+    expect(repository.applies, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('failed request retains composer and locally added attachment', (
     tester,

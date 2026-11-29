@@ -126,7 +126,7 @@ void main() {
       expect(browser.opens, 1);
       expect(browser.extractions, 0);
       expect(result, isNull);
-      await tester.tap(find.text('提取当前课表'));
+      await tester.tap(find.text('一键提取课表'));
       await tester.pumpAndSettle();
       expect(browser.extractions, 1);
       expect(result, isNull);
@@ -148,7 +148,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: AgentSchoolPage(browserFactory: () => browser)),
       );
-      expect(find.text('提取当前课表'), findsNothing);
+      expect(find.text('一键提取课表'), findsNothing);
       expect(find.text('跨域隔离，请粘贴文本'), findsOneWidget);
       final preview = find.byKey(const ValueKey('school-preview'));
       await tester.ensureVisible(preview);
