@@ -171,3 +171,51 @@ Python 参考实现从原始 dict 取值，所以测试全绿也测不出来。�
 **这次验证改变不了的事**
 
 正式库仍是 0 次执行，表仍不存在。隔离库 PASS ≠ 生产可用。
+
+## 八、迁移闭环：两条 schema 路径（2026-11-29）
+
+M0 收口指令第二节要求：为四张存在新旧建表定义冲突的表给出**单一 schema 目标**、可重复执行的 forward migration，
+并分别在**全新空隔离库**与**旧 schema 升级路径**验证。已落地。
+
+### 8.1 单一目标
+
+`supabase/migrations/202611230003_approval_chain_v1.sql` 是审批链四表的**唯一入库定义**：
+
+- 表结构、RLS、6 个函数：原样取自 M3 的 forward SQL（此前只存在于 PR #24 的 `docs/integration/` 下，属文档不是迁移）。
+- M1 追加**段 2 收敛**与**段 5 校验**。原因：`create table if not exists` 对已存在的表是空操作，
+  旧库里缺的列不会因为「又跑一次迁移」而出现——于是「迁移跑过了」和「schema 达标了」是两件事。
+- 目标列规格写在临时表 `m1_schema_target`（48 列）里，**段 2 与段 5 读同一份**，避免两处各写一份而漂移。
+
+### 8.2 收敛规则（段 2）
+
+| 情况 | 处理 |
+|---|---|
+| 缺列 | 按目标类型 `add column`（先加可空，避免旧行无法插入） |
+| 默认值不符 | 一律按目标 `set default` / `drop default`，保证确定收敛 |
+| 目标 not null 但旧行有 NULL | 有默认值 → 用默认值回填；**无默认值 → 抛 `SCHEMA_REPAIR_BLOCKED`**，不猜 |
+| 类型不一致 | **不自动改**（可能有损），直接抛 `SCHEMA_REPAIR_BLOCKED` 并给 hint 要求人工给 USING 表达式 |
+| 目标可空但旧列 not null | `drop not null`（放宽是安全的） |
+
+### 8.3 三条路径实测
+
+```bash
+PG_BIN=<pgsql/bin> python tools/m1-context/isolated/run_schema_paths.py
+# → 3/3 PASS，证据写 isolated/evidence/schema-paths-<日期>.json
+```
+
+| 路径 | 做法 | 结果 |
+|---|---|---|
+| A 全新空库 | stub → 13 个 migration 全量执行 | 全部 OK、`SCHEMA_TARGET_OK: 四张表 48 列全部达标`、preflight **0 差异** |
+| B 旧 schema 升级 | stub → 9 个基础 migration → 旧四表 fixture（缺 `token_digest`/`request_idempotency_key`/`source_snapshot_version`、`created_at` 无默认值）→ 审批链迁移 | 补 9 列、回填 3 处、`SCHEMA_TARGET_OK`、preflight **0 差异** |
+| C 不可收敛 | B 的变体：目标列 not null 且无默认值，旧行是 NULL | 抛 `SCHEMA_REPAIR_BLOCKED: task_plan_versions.revision 有 1 行 NULL 且目标列无默认值`，**不静默通过** |
+
+### 8.4 preflight 同步扩展
+
+`preflight_schema_drift.sql` 由 `gen_preflight.py` 从「跑全后的库」重新生成，现期望 **34 表 / 17 函数 / 8 枚举 / 386 列**；
+列级检查含类型、可空、默认值有无、多列。旧值（30/11/8/338）已作废。
+
+### 8.5 边界（不变）
+
+- 只在**本地隔离 PostgreSQL** 验证。**正式库执行次数仍为 0**，未对正式库做任何 DDL。
+- 本地底座 `auth.uid()` 由 session 变量模拟，无真 JWT 校验、无 PostgREST。
+- 类型冲突、无默认值的非空列这两类**故意不自动修**：自动猜会改坏真实数据，宁可阻断并报出来。

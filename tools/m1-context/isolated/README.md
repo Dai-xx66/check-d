@@ -55,6 +55,8 @@ PG_BIN="$(pwd)/pgsql/bin" python tools/m1-context/isolated/run_isolated_verify.p
 | `05_completion.sql` | **完成态语义**：单次读 `completed_at`、周期读窗口内完成记录、仅计时不算、撤销复原，共 8 段 |
 | `06_mask_fallback.sql` | **`weekdays_mask` 回退**：mask 为 NULL 时用 `weekdays` 数组；mask 非空时以位为准，共 3 段 |
 | `run_isolated_verify.py` | 建库 → 跑 9 个既有 migration + 3 个新 migration → 跑两段验证 → 逐项判 PASS/FAIL → 落 JSON |
+| `10_old_schema_fixture.sql` | **旧 schema fixture**：四张审批链表的「上线前形状」（缺列、默认值不符、含旧数据），用于升级路径验证 |
+| `run_schema_paths.py` | **两条路径 + fail-closed**：全新空库 / 旧 schema 升级 / 不可收敛必须阻断，3 项一键复现 |
 | `preflight_schema_drift.sql` | **正式库漂移预检（只读）**：对象层 + **列层**两层比对，由 `gen_preflight.py` 生成 |
 | `gen_preflight.py` | 从隔离库导出「跑全了应该长这样」的结构，生成上面的预检脚本（不手写清单） |
 
