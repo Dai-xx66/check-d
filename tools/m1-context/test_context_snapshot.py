@@ -156,12 +156,15 @@ class TestTasksAndWorkload(unittest.TestCase):
         done = next(t for t in out["tasks"] if t["task_id"] == "t-done")
         self.assertTrue(done["completed"])
 
-        # 把完成记录去掉，未完成数应 +1
-        seed = load_seed()
-        seed = json.loads(json.dumps(seed))
-        seed["task_completions"] = []
+        # 单次任务的完成事实在 one_time_reminders.completed_at 上，
+        # 撤销完成（清空 completed_at）后未完成数应 +1、completed 回到 False
+        seed = json.loads(json.dumps(load_seed()))
+        for r in seed["one_time_reminders"]:
+            if r["task_id"] == "t-done":
+                r["completed_at"] = None
         out2 = snap(seed)
         self.assertEqual(out2["workload"]["open_task_count"], 3)
+        self.assertFalse(next(t for t in out2["tasks"] if t["task_id"] == "t-done")["completed"])
 
     def test_missing_estimate_is_unknown_not_zero(self):
         out = snap()

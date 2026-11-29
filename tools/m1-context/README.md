@@ -6,6 +6,9 @@
 
 | 文件 | 作用 |
 |---|---|
+| `supabase/migrations/MIGRATION_ORDER.md` | **迁移顺序、回滚顺序、复验命令**四段说明（含每个迁移的依赖与被回滚时会不会丢数据） |
+| `supabase/migrations/rollback/*.sql` | 四个迁移各自的回滚脚本（幂等、倒序执行、只删自己建的对象） |
+| `supabase/migrations/202611230003_approval_chain_v1.sql` | **审批链四表**（`agent_plan_proposals` / `agent_plan_approvals` / `task_plan_versions` / `task_time_blocks`）+ 6 个函数。表结构与函数取自 M3 的 forward SQL（唯一入库副本），M1 追加了**旧 schema 收敛段**与**目标一致性校验**，三条路径实测见 `G2_ACCEPTANCE.md` §八 |
 | `supabase/migrations/202611260001_stage04_behavior_events.sql` | 新表 `behavior_events`（append-only）+ 2 个函数 + RLS |
 | `supabase/migrations/202611260002_stage04_context_snapshot.sql` | `checkd_context_snapshot()`：情境快照读模型 |
 | `supabase/migrations/202611260003_stage04_preference_profiles.sql` | 新表 `preference_profiles`（存储契约归 M1，语义归 M2）+ 2 个函数 + RLS；强制 `confirm=true` |
@@ -14,7 +17,17 @@
 | `tools/m1-context/test_context_snapshot.py` | 25 项验收测试 |
 | `tools/m1-context/preference_profile.py` | 偏好契约的 Python 参考实现（weekday 每日默认 / 版本 CAS / 上限校验） |
 | `tools/m1-context/test_preference_profile.py` | 35 项验收测试 |
+| `tools/m1-context/test_preference_status.py` | 12 项：偏好三态 + 历史超范围时段分组 |
+| `tools/m1-context/CONTEXT_SNAPSHOT_RUNTIME.md` | **给适配层的运行时契约**：字段表、可空性、枚举、三条硬规则、什么会变 |
+| `tools/m1-context/validate_snapshot.py` | 快照 JSON 逐字段校验（退出码 0/1），适配层可直接接 |
+| `tools/m1-context/test_snapshot_contract.py` | 13 项，其中 12 项是「改坏一处必须报错」的反向自检 |
 | `tools/m1-context/test_migration_permissions.py` | 14 项迁移权限静态检查（表级写权限、写策略、DEFINER 加固、含反向自检） |
+| `tools/m1-context/test_semester_and_schedule.py` | 17 项：跨学期课程过滤 + 长期任务排期 |
+| `tools/m1-context/render_week_report.py` | 把快照渲染成一页 HTML 周视图（截图/答辩用，无外部依赖；生成的 .html 不入库） |
+| `tools/m1-context/isolated/` | **隔离库验证**：本地 PostgreSQL 上从头跑通全部 migration + 42 项行为验证（RLS/幂等/权限/排期/完整链路/完成态/mask 回退/偏好三态），一键可复现 |
+| `tools/m1-context/isolated/run_schema_paths.py` | **两条 schema 路径**：全新空库 / 旧 schema 升级 / 不可收敛时 fail-closed，3 项一键复现 |
+| `tools/m1-context/isolated/run_rollback_roundtrip.py` | **正反向往返**：全量前滚 → 倒序回滚 → 断言 11 函数 6 表清零、基线 4 表完好 → 重放我的 4 个迁移，7 项一键复现 |
+| `tools/m1-context/fixtures/seed_semester_schedule.json` | 专测学期过滤与排期的 fixture，与 seed.json 分开 |
 | `tools/m1-context/samples/context_snapshot_sample.json` | 契约样例，M0 可直接对着它写适配 |
 | `tools/m1-context/samples/preference_profile_sample.json` | 偏好固定样例（input / expected / resolved 三段） |
 | `docs/contracts/stage04-shared-contract-v1-freeze.md` | **冻结版共享契约**（偏好映射 / 三版本号 / 写入授权 / 事件约束 / 三态 / 变更流程） |
@@ -118,8 +131,8 @@ week_no = (day - first_week_start_date) / 7 + 1     -- 整数除法
 | 项 | 为什么没验 | 谁来补 |
 |---|---|---|
 | 三个 migration 能否在真实库执行 | 本机无 psql / 无容器；到 Supabase 的 5432 直连超时（443 可达但只能做表级 CRUD，跑不了 DDL） | M0 或任意有库权限的成员执行一次 |
-| RLS 是否真的隔离两个账号 | 同上 | 需两个测试账号各跑一次读写 |
-| 表级写权限收回是否真生效 | 同上 | 用 authenticated 直接 POST 表应被拒（403/42501），调 RPC 应成功 |
+| ~~RLS 是否真的隔离两个账号~~ | **已在隔离库验证**（见 `isolated/`），正式库仍需一次 | — |
+| ~~表级写权限收回是否真生效~~ | **已在隔离库验证**：登录用户直写表返回 `permission denied` | — |
 | `event_id` 幂等是否真的不重复 | 需要真实 INSERT … ON CONFLICT | 同上 |
 | 真实任务/课程数据下的快照 | 需要用户 JWT | 同上 |
 
@@ -131,7 +144,8 @@ week_no = (day - first_week_start_date) / 7 + 1     -- 整数除法
 cd tools/m1-context
 python -m unittest test_context_snapshot -v          # 25 项：快照算法
 python -m unittest test_preference_profile -v        # 35 项：偏好契约
-python -m unittest discover -p 'test_*.py' -v        # 一次跑全部 74 项
+python -m unittest test_preference_status -v         # 12 项：偏好三态与失效时段
+python -m unittest discover -p 'test_*.py' -v        # 一次跑全部 91 项
 python context_snapshot.py fixtures/seed.json \
        --from 2026-11-26 --through 2026-11-28 --energy 3   # 打印样例
 ```
