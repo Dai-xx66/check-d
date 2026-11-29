@@ -49,6 +49,64 @@ void main() {
     expect(snapshot.profile?.focusMinutes, 25);
   });
 
+  test(
+    'confirmed clear remains a versioned empty profile distinct from absent',
+    () async {
+      var version = 0;
+      Map<String, Object?>? stored;
+      final writes = <Map<String, Object?>>[];
+      final rpc = _rpc((function, parameters) async {
+        if (function == _read) {
+          if (stored == null) {
+            return {'status': 'absent', 'schema_version': 1, 'data_version': 0};
+          }
+          return {..._profileRow(version: version), ...stored!};
+        }
+        writes.add(parameters);
+        stored = Map<String, Object?>.from(parameters['p_profile']! as Map)
+          ..remove('confirm');
+        return _receipt(version: ++version);
+      });
+
+      final absent = await rpc.read();
+      expect(absent.status, AgentPreferenceSnapshotStatus.absent);
+      expect(absent.dataVersion, 0);
+      expect(absent.profile, isNull);
+      final first = await rpc.save(
+        _draft(),
+        expectedVersion: absent.dataVersion,
+      );
+      expect(first.dataVersion, 1);
+
+      final clear = await rpc.save(
+        AgentPreferenceProfile.cloudDraft(
+          preferredSlots: const [],
+          focusMinutes: null,
+          breakMinutes: null,
+          updatedAt: first.confirmedAt,
+        ),
+        expectedVersion: first.dataVersion,
+      );
+      expect(clear.dataVersion, 2);
+      final empty = await rpc.read();
+      expect(empty.status, AgentPreferenceSnapshotStatus.ok);
+      expect(empty.dataVersion, clear.dataVersion);
+      expect(empty.profile?.isEmpty, isTrue);
+      expect(empty.profile?.confirmedAt, clear.confirmedAt);
+      expect(writes.last['p_profile'], {
+        'preferred_slots': <Object?>[],
+        'focus_minutes': null,
+        'break_minutes': null,
+        'source': 'explicit',
+        'confirm': true,
+      });
+
+      final next = await rpc.save(_draft(), expectedVersion: empty.dataVersion);
+      expect(next.dataVersion, 3);
+      expect(writes.map((write) => write['p_expected_version']), [0, 1, 2]);
+    },
+  );
+
   for (final source in ['inferred', 'explicit']) {
     test('preserves unconfirmed rows and blocks saving $source', () async {
       final calls = <String>[];

@@ -191,6 +191,89 @@ void main() {
       );
     },
   );
+
+  test(
+    'adHoc counts only valid ended intervals linked to the owned timer',
+    () async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final now = DateTime.utc(2026, 11, 25, 12);
+      final start = now.subtract(const Duration(minutes: 30));
+      final end = start.add(const Duration(minutes: 10));
+
+      Future<void> timer(
+        String id,
+        String owner, {
+        bool deleted = false,
+      }) async {
+        await database
+            .into(database.adHocTimerRecords)
+            .insert(
+              AdHocTimerRecordsCompanion.insert(
+                id: id,
+                userId: owner,
+                title: '临时计时',
+                colorValue: 1,
+                startedAt: start,
+                timerStatus: const Value('running'),
+                accumulatedDurationSeconds: const Value(7200),
+                createdAt: start,
+                updatedAt: start,
+                deletedAt: deleted ? Value(end) : const Value.absent(),
+              ),
+            );
+      }
+
+      Future<void> interval(
+        String id,
+        String parent,
+        String owner, {
+        DateTime? endedAt,
+      }) async {
+        await database
+            .into(database.adHocTimerIntervalRecords)
+            .insert(
+              AdHocTimerIntervalRecordsCompanion.insert(
+                id: id,
+                timerId: parent,
+                userId: owner,
+                startedAt: start,
+                endedAt: Value(endedAt),
+                durationSeconds: const Value(600),
+                createdAt: start,
+                updatedAt: start,
+              ),
+            );
+      }
+
+      await timer('own', 'a');
+      await timer('deleted', 'a', deleted: true);
+      await timer('other', 'b');
+      await interval('closed', 'own', 'a', endedAt: end);
+      await interval('still-open', 'own', 'a');
+      await interval('deleted-parent', 'deleted', 'a', endedAt: end);
+      await interval('foreign-parent', 'other', 'a', endedAt: end);
+      await interval('foreign-interval', 'own', 'b', endedAt: end);
+
+      final summary = await AgentBehaviorRepository(
+        database: database,
+        userId: 'a',
+        isCurrentOwner: () => true,
+        clock: () => now,
+      ).load();
+      expect(summary.focusSampleCount, 1);
+      expect(summary.completedCount, 0);
+      final temporary = summary.categories[AgentBehaviorCategory.adHoc]!;
+      expect(temporary.focusSamples, 1);
+      expect(temporary.focusSeconds, 600);
+      expect(temporary.durationEstimateMinutes, isNull);
+      expect(temporary.durationP90Minutes, isNull);
+      expect(
+        (summary.toJson()['categories']! as Map)['adHoc'],
+        temporary.toJson(),
+      );
+    },
+  );
 }
 
 RecurringTaskDraft _draft(DateTime today) => RecurringTaskDraft(

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:check_d/core/database/app_database.dart';
+import 'package:check_d/features/agent/data/agent_preference_rpc.dart';
 import 'package:check_d/features/agent/data/agent_repository.dart';
 import 'package:check_d/features/agent/domain/agent_models.dart';
 import 'package:check_d/features/agent/domain/agent_preferences.dart';
@@ -115,6 +116,66 @@ void main() {
       expect(saved.dataVersion, isNull);
       expect(saved.focusMinutes, 4);
       expect(saved.breakMinutes, 0);
+    },
+  );
+
+  test(
+    'legacy local durations outside shared limits are retained and never sent',
+    () async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final legacyTime = DateTime.utc(2026, 11, 24, 15);
+      const durations = [
+        (1, 5),
+        (4, 5),
+        (481, 5),
+        (1440, 5),
+        (25, 121),
+        (25, 1440),
+      ];
+      var rpcCalls = 0;
+
+      for (final (index, (focus, rest)) in durations.indexed) {
+        final owner = 'legacy-$index';
+        await database
+            .into(database.appSettings)
+            .insert(
+              AppSettingsCompanion.insert(
+                key: 'agent.v1:$owner:preferences',
+                value: jsonEncode({
+                  'preferred_slots': [],
+                  'focus_minutes': focus,
+                  'break_minutes': rest,
+                  'source': 'explicit',
+                  'updated_at': legacyTime.toIso8601String(),
+                }),
+                updatedAt: legacyTime,
+              ),
+            );
+        final repository = AgentRepository(database: database, userId: owner);
+        final before = (await repository.loadPreferences())!;
+        expect((before.focusMinutes, before.breakMinutes), (focus, rest));
+        final rpc = AgentPreferenceRpc(
+          ownerId: owner,
+          isCurrentOwner: () => true,
+          transport: (_, _) async {
+            rpcCalls++;
+            return null;
+          },
+        );
+        await expectLater(
+          rpc.save(before, expectedVersion: 0),
+          throwsA(
+            isA<AgentException>().having(
+              (error) => error.code,
+              'code',
+              'invalid_preference_input',
+            ),
+          ),
+        );
+        expect((await repository.loadPreferences())?.toJson(), before.toJson());
+      }
+      expect(rpcCalls, 0);
     },
   );
 
