@@ -26,8 +26,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "preflight_schema_drift.sql"
 
-# 本地测试专用的表，不算仓库期望（M3 在正式库建的，其建表脚本未合入）
-EXCLUDE_TABLES = ("agent_task_occurrence_snapshots",)
+# M0 2026-11-29 指出的问题：原先用一个固定排除表把这批表从期望里整个删掉，
+# 结果是「不检查也不报告」——那种表缺了、多了、列不对，脚本一律输出空，等于假阴性。
+# 现改为：不进期望（因为建表迁移不在本仓库），但**只要在目标库出现就单独报一行 D_**，
+# 让它可见、可追踪，而不是被静默丢弃。
+KNOWN_EXTERNAL_TABLES = {
+    "agent_task_occurrence_snapshots":
+        "建表迁移在 M3 的 PR #20（未合并），不在本仓库 supabase/migrations；"
+        "本仓库的 checkd_context_snapshot 通过 to_regclass 探测它的存在性，缺表时降级 MISSING",
+}
 
 
 def psql(bin_dir: Path, port: int, db: str, sql: str) -> str:
@@ -65,11 +72,14 @@ def main() -> int:
     if not bin_dir or not (bin_dir / exe).exists():
         sys.exit("需要 --pg-bin 或 PG_BIN 指向 PostgreSQL 的 bin 目录")
 
-    exclude = ", ".join(f"'{t}'" for t in EXCLUDE_TABLES)
+    external = sorted(KNOWN_EXTERNAL_TABLES)
+    ext_list = ", ".join(f"'{t}'" for t in external)
+    ext_notes = ",\n    ".join(
+        f"('{t}', '{note.replace(chr(39), chr(39)*2)}')" for t, note in KNOWN_EXTERNAL_TABLES.items())
 
     tables = [r for r in psql(bin_dir, a.port, a.db,
         f"select tablename from pg_tables where schemaname='public' "
-        f"and tablename not in ({exclude}) order by 1;").splitlines() if r]
+        f"and tablename not in ({ext_list}) order by 1;").splitlines() if r]
     funcs = [r for r in psql(bin_dir, a.port, a.db,
         "select distinct p.proname from pg_proc p join pg_namespace n on n.oid=p.pronamespace "
         "where n.nspname='public' and p.proname not in "
@@ -86,7 +96,7 @@ def main() -> int:
         f"select c.table_name, c.column_name, c.data_type, c.is_nullable, "
         f"coalesce(c.column_default,'') from information_schema.columns c "
         f"join pg_tables t on t.tablename=c.table_name and t.schemaname='public' "
-        f"where c.table_schema='public' and c.table_name not in ({exclude}) "
+        f"where c.table_schema='public' and c.table_name not in ({ext_list}) "
         f"order by c.table_name, c.ordinal_position;").splitlines():
         parts = line.split("|")
         if len(parts) == 5:
@@ -120,6 +130,9 @@ expected_enums(name) as (values
 expected_columns(tbl, col, dtype, nullable, dflt) as (values
     {q_cols(col_rows)}
 ),
+known_external(tbl, why) as (values
+    {ext_notes}
+),
 actual_tables as (
   select tablename as name from pg_tables where schemaname = 'public'
 ),
@@ -138,7 +151,7 @@ actual_columns as (
   from information_schema.columns c
   join pg_tables t on t.tablename = c.table_name and t.schemaname = 'public'
   where c.table_schema = 'public'
-    and c.table_name not in ({exclude})
+    and c.table_name not in ({ext_list})
 )
 select 'A_MISSING_TABLE' as severity, e.name as object, '' as detail,
        'migration 建了这张表，库里没有 —— 迁移没跑全' as note
@@ -150,6 +163,7 @@ select 'A_MISSING_TABLE', a.name, '',
        '库里有这张表，仓库 migration 里没有 —— 手工创建或未合并分支'
 from actual_tables a
 where not exists (select 1 from expected_tables e where e.name = a.name)
+  and not exists (select 1 from known_external k where k.tbl = a.name)   -- 已知外部表走 D_ 行，不再重复报 A_
   and a.name not like 'pg_%' and a.name <> 'spatial_ref_sys'
 
 union all
@@ -191,6 +205,11 @@ select 'C_EXTRA_COLUMN', a.tbl || '.' || a.col, a.dtype,
 from actual_columns a
 where exists (select 1 from expected_tables t where t.name = a.tbl)
   and not exists (select 1 from expected_columns e where e.tbl = a.tbl and e.col = a.col)
+
+union all
+select 'D_KNOWN_EXTERNAL_TABLE', e.tbl, '存在', e.why
+from known_external e
+where exists (select 1 from pg_tables t where t.schemaname = 'public' and t.tablename = e.tbl)
 
 order by severity, object;
 """

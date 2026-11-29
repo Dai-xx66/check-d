@@ -411,6 +411,9 @@ expected_columns(tbl, col, dtype, nullable, dflt) as (values
     ('user_preferences', 'updated_at', 'timestamp with time zone', 'NO', 'now()'),
     ('user_preferences', 'deleted_at', 'timestamp with time zone', 'YES', '')
 ),
+known_external(tbl, why) as (values
+    ('agent_task_occurrence_snapshots', '建表迁移在 M3 的 PR #20（未合并），不在本仓库 supabase/migrations；本仓库的 checkd_context_snapshot 通过 to_regclass 探测它的存在性，缺表时降级 MISSING')
+),
 actual_tables as (
   select tablename as name from pg_tables where schemaname = 'public'
 ),
@@ -441,6 +444,7 @@ select 'A_MISSING_TABLE', a.name, '',
        '库里有这张表，仓库 migration 里没有 —— 手工创建或未合并分支'
 from actual_tables a
 where not exists (select 1 from expected_tables e where e.name = a.name)
+  and not exists (select 1 from known_external k where k.tbl = a.name)   -- 已知外部表走 D_ 行，不再重复报 A_
   and a.name not like 'pg_%' and a.name <> 'spatial_ref_sys'
 
 union all
@@ -482,5 +486,10 @@ select 'C_EXTRA_COLUMN', a.tbl || '.' || a.col, a.dtype,
 from actual_columns a
 where exists (select 1 from expected_tables t where t.name = a.tbl)
   and not exists (select 1 from expected_columns e where e.tbl = a.tbl and e.col = a.col)
+
+union all
+select 'D_KNOWN_EXTERNAL_TABLE', e.tbl, '存在', e.why
+from known_external e
+where exists (select 1 from pg_tables t where t.schemaname = 'public' and t.tablename = e.tbl)
 
 order by severity, object;
