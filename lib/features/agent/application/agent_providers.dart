@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 import '../../../app/app_providers.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../data/agent_gateway.dart';
+import '../data/agent_preference_rpc.dart';
 import '../data/agent_repository.dart';
 import '../domain/agent_behavior.dart';
 import '../domain/agent_models.dart';
@@ -55,6 +56,46 @@ final agentWorkspaceProvider = StreamProvider<AgentWorkspace>(
 final agentPreferenceProfileProvider = StreamProvider<AgentPreferenceProfile?>(
   (ref) => ref.watch(agentRepositoryProvider).watchPreferences(),
 );
+
+final agentPreferenceRpcProvider = Provider<AgentPreferenceRpc?>((ref) {
+  const enabled = bool.fromEnvironment('CHECKD_STAGE04_PREFERENCE_RPC');
+  if (!enabled ||
+      ref.watch(authControllerProvider).status != AuthStatus.authenticated) {
+    return null;
+  }
+  final client = ref.watch(supabaseClientProvider);
+  final owner = ref.watch(agentOwnerProvider);
+  if (client == null || client.auth.currentSession?.user.id != owner) {
+    return null;
+  }
+  final guard = ref.watch(agentOwnerGuardProvider);
+  return AgentPreferenceRpc.supabase(
+    client: client,
+    ownerId: owner,
+    isCurrentOwner: () => guard(owner),
+  );
+});
+
+final agentCloudPreferenceProvider =
+    AsyncNotifierProvider.autoDispose<
+      AgentCloudPreferences,
+      AgentPreferenceSnapshot
+    >(AgentCloudPreferences.new);
+
+class AgentCloudPreferences extends AsyncNotifier<AgentPreferenceSnapshot> {
+  @override
+  Future<AgentPreferenceSnapshot> build() async {
+    final rpc = ref.watch(agentPreferenceRpcProvider);
+    if (rpc == null) {
+      throw const AgentException('请先登录后读取云端偏好。', code: 'auth_required');
+    }
+    return rpc.read();
+  }
+
+  void showLatest(AgentPreferenceSnapshot snapshot) {
+    state = AsyncData(snapshot);
+  }
+}
 
 final agentBehaviorSummaryProvider =
     StreamProvider.autoDispose<AgentBehaviorSummary>(

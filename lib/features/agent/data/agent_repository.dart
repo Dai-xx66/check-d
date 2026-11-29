@@ -166,12 +166,14 @@ class AgentRepository {
   }) async {
     _assertOwner();
     final AgentPreferenceProfile profile;
+    final confirmedAt = _clock();
     try {
       profile = AgentPreferenceProfile(
         preferredSlots: preferredSlots,
         focusMinutes: focusMinutes,
         breakMinutes: breakMinutes,
-        updatedAt: _clock(),
+        updatedAt: confirmedAt,
+        confirmedAt: confirmedAt,
       );
     } on FormatException catch (error) {
       throw AgentException(error.message, code: 'invalid_preferences');

@@ -4,32 +4,58 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../shared/widgets/check_d_design.dart';
 import '../application/agent_providers.dart';
+import '../data/agent_preference_rpc.dart';
 import '../domain/agent_models.dart';
 import '../domain/agent_preferences.dart';
+
+typedef _PreferenceEditorData = ({
+  AgentPreferenceProfile? profile,
+  AgentPreferenceSnapshot? snapshot,
+});
 
 class AgentPreferencesCard extends ConsumerWidget {
   const AgentPreferencesCard({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final preference = ref.watch(agentPreferenceProfileProvider);
+    final rpc = ref.watch(agentPreferenceRpcProvider);
+    final preference = rpc == null
+        ? ref
+              .watch(agentPreferenceProfileProvider)
+              .whenData<_PreferenceEditorData>(
+                (profile) => (profile: profile, snapshot: null),
+              )
+        : ref
+              .watch(agentCloudPreferenceProvider)
+              .whenData<_PreferenceEditorData>(
+                (snapshot) => (profile: snapshot.profile, snapshot: snapshot),
+              );
     return CheckDSurface(
       level: CheckDSurfaceLevel.glassSoft,
       padding: const EdgeInsets.fromLTRB(16, 4, 12, 12),
       child: preference.when(
         skipLoadingOnReload: false,
         skipLoadingOnRefresh: false,
-        data: (profile) => _body(
+        data: (data) => _body(
           context,
           action: TextButton(
-            onPressed: () => _edit(context, ref, profile),
+            onPressed: () => _edit(context, ref, data, rpc),
             child: const Text('编辑偏好'),
           ),
           details: [
-            Text('每天偏好时段  ${_slotsLabel(profile?.preferredSlots)}'),
+            if (rpc != null)
+              Text(
+                data.snapshot?.status ==
+                        AgentPreferenceSnapshotStatus.unconfirmed
+                    ? '云端偏好待确认，请核对后保存。'
+                    : '云端偏好',
+              ),
             Text(
-              '专注  ${_durationLabel(profile?.focusMinutes)}'
-              '    休息  ${_durationLabel(profile?.breakMinutes)}',
+              '${_slotsTitle(data.profile?.preferredSlots)}  ${_slotsLabel(data.profile?.preferredSlots)}',
+            ),
+            Text(
+              '专注  ${_durationLabel(data.profile?.focusMinutes)}'
+              '    休息  ${_durationLabel(data.profile?.breakMinutes)}',
             ),
           ],
         ),
@@ -37,7 +63,13 @@ class AgentPreferencesCard extends ConsumerWidget {
         error: (_, _) => _body(
           context,
           action: TextButton(
-            onPressed: () => ref.invalidate(agentPreferenceProfileProvider),
+            onPressed: () {
+              if (rpc == null) {
+                ref.invalidate(agentPreferenceProfileProvider);
+              } else {
+                ref.invalidate(agentCloudPreferenceProvider);
+              }
+            },
             child: const Text('重试'),
           ),
           details: const [Text('暂时无法读取学习偏好。')],
@@ -76,13 +108,19 @@ class AgentPreferencesCard extends ConsumerWidget {
   Future<void> _edit(
     BuildContext context,
     WidgetRef ref,
-    AgentPreferenceProfile? profile,
+    _PreferenceEditorData data,
+    AgentPreferenceRpc? rpc,
   ) async {
     final owner = ref.read(agentOwnerProvider);
     if (!ref.read(agentOwnerGuardProvider)(owner)) return;
     final saved = await showDialog<bool>(
       context: context,
-      builder: (_) => _PreferenceDialog(owner: owner, profile: profile),
+      builder: (_) => _PreferenceDialog(
+        owner: owner,
+        profile: data.profile,
+        rpc: rpc,
+        expectedVersion: data.snapshot?.dataVersion,
+      ),
     );
     if (context.mounted &&
         saved == true &&
@@ -95,10 +133,17 @@ class AgentPreferencesCard extends ConsumerWidget {
 }
 
 class _PreferenceDialog extends ConsumerStatefulWidget {
-  const _PreferenceDialog({required this.owner, required this.profile});
+  const _PreferenceDialog({
+    required this.owner,
+    required this.profile,
+    this.rpc,
+    this.expectedVersion,
+  });
 
   final String owner;
   final AgentPreferenceProfile? profile;
+  final AgentPreferenceRpc? rpc;
+  final int? expectedVersion;
 
   @override
   ConsumerState<_PreferenceDialog> createState() => _PreferenceDialogState();
@@ -111,13 +156,16 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
       _SlotDraft(
         start: _formatTime(slot.startMinute),
         end: _formatTime(slot.endMinute),
+        weekday: slot.weekday,
       ),
   ];
   late String _focus = widget.profile?.focusMinutes?.toString() ?? '';
   late String _break = widget.profile?.breakMinutes?.toString() ?? '';
   bool _saving = false;
   bool _confirmingClear = false;
+  bool _needsReload = false;
   String? _error;
+  bool get _cloud => widget.rpc != null;
 
   @override
   Widget build(BuildContext context) {
@@ -143,7 +191,7 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
       );
     }
     return AlertDialog(
-      title: const Text('编辑学习偏好'),
+      title: Text(_cloud ? '编辑云端学习偏好' : '编辑学习偏好'),
       scrollable: true,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       content: SizedBox(
@@ -154,7 +202,10 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('每天偏好时段', style: Theme.of(context).textTheme.titleSmall),
+              Text(
+                _slotsTitle(widget.profile?.preferredSlots),
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
               const SizedBox(height: 4),
               const Text('用 24 小时格式填写，结束时间可填 24:00。'),
               const SizedBox(height: 12),
@@ -179,7 +230,11 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
                       value: _focus,
                       duration: true,
                       onChanged: (value) => _focus = value,
-                      validator: (value) => _durationError(value, min: 1),
+                      validator: (value) => _durationError(
+                        value,
+                        min: _cloud ? 5 : 1,
+                        max: _cloud ? 480 : 1440,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -189,7 +244,11 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
                       value: _break,
                       duration: true,
                       onChanged: (value) => _break = value,
-                      validator: (value) => _durationError(value, min: 0),
+                      validator: (value) => _durationError(
+                        value,
+                        min: 0,
+                        max: _cloud ? 120 : 1440,
+                      ),
                     ),
                   ),
                 ],
@@ -218,7 +277,7 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
       actions: [
         TextButton(onPressed: _saving ? null : _close, child: const Text('取消')),
         FilledButton(
-          onPressed: _saving ? null : _save,
+          onPressed: _saving || _needsReload ? null : _save,
           child: Text(_saving ? '保存中…' : '保存偏好'),
         ),
       ],
@@ -233,7 +292,9 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
       children: [
         Expanded(
           child: _field(
-            label: '开始时间',
+            label: slot.weekday == null
+                ? '开始时间'
+                : '${_weekdayLabel(slot.weekday!)} 开始时间',
             value: slot.start,
             onChanged: (value) => slot.start = value,
             validator: (value) => _slotError(slot, value, end: false),
@@ -242,7 +303,9 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
         const SizedBox(width: 8),
         Expanded(
           child: _field(
-            label: '结束时间',
+            label: slot.weekday == null
+                ? '结束时间'
+                : '${_weekdayLabel(slot.weekday!)} 结束时间',
             value: slot.end,
             onChanged: (value) => slot.end = value,
             validator: (value) => _slotError(slot, value, end: true),
@@ -292,8 +355,11 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
     final start = _parseTime(slot.start);
     if (start == null) return null;
     if (minute <= start) return '须晚于开始时间';
+    if (_cloud) return null;
     for (final candidate in _slots) {
-      if (identical(candidate, slot)) continue;
+      if (identical(candidate, slot) || candidate.weekday != slot.weekday) {
+        continue;
+      }
       final cStart = _parseTime(candidate.start);
       final cEnd = _parseTime(candidate.end, end: true);
       if (cStart != null &&
@@ -308,7 +374,7 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
   }
 
   Future<void> _save({bool confirmClear = false}) async {
-    if (_saving || _confirmingClear != confirmClear) return;
+    if (_saving || _needsReload || _confirmingClear != confirmClear) return;
     if (!confirmClear && !_form.currentState!.validate()) return;
     if (!ref.read(agentOwnerGuardProvider)(widget.owner)) {
       _close();
@@ -320,6 +386,7 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
           AgentPreferredSlot(
             startMinute: _parseTime(slot.start)!,
             endMinute: _parseTime(slot.end, end: true)!,
+            weekday: slot.weekday,
           ),
     ];
     final focus = int.tryParse(_focus.trim());
@@ -337,22 +404,61 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
       _error = null;
     });
     try {
-      await ref
-          .read(agentRepositoryProvider)
-          .savePreferences(
+      if (widget.rpc case final rpc?) {
+        await rpc.save(
+          AgentPreferenceProfile.cloudDraft(
             preferredSlots: slots,
             focusMinutes: focus,
             breakMinutes: rest,
-          );
+            updatedAt: DateTime.now(),
+          ),
+          expectedVersion: widget.expectedVersion!,
+        );
+        if (mounted && ref.read(agentOwnerGuardProvider)(widget.owner)) {
+          ref.invalidate(agentCloudPreferenceProvider);
+        }
+      } else {
+        await ref
+            .read(agentRepositoryProvider)
+            .savePreferences(
+              preferredSlots: slots,
+              focusMinutes: focus,
+              breakMinutes: rest,
+            );
+      }
       if (mounted && ref.read(agentOwnerGuardProvider)(widget.owner)) {
         _close(true);
       }
     } on Object catch (error) {
       if (!mounted || !ref.read(agentOwnerGuardProvider)(widget.owner)) return;
+      final needsReload =
+          _cloud &&
+          error is AgentException &&
+          const {
+            'preference_version_conflict',
+            'preference_read_failed',
+            'preference_write_failed',
+            'invalid_preference_snapshot',
+            'invalid_preference_receipt',
+            'invalid_preference_version',
+          }.contains(error.code);
+      final message = switch (error) {
+        AgentException() => error.message,
+        FormatException() => error.message,
+        _ => '偏好未保存，请重试。',
+      };
+      if (error is AgentPreferenceConflict) {
+        ref
+            .read(agentCloudPreferenceProvider.notifier)
+            .showLatest(error.latest);
+      } else if (needsReload) {
+        ref.invalidate(agentCloudPreferenceProvider);
+      }
       setState(() {
         _saving = false;
         _confirmingClear = false;
-        _error = error is AgentException ? error.message : '偏好未保存，请重试。';
+        _needsReload = needsReload;
+        _error = needsReload ? '$message 请关闭窗口后重新编辑。' : message;
       });
     }
   }
@@ -365,18 +471,19 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
 }
 
 class _SlotDraft {
-  _SlotDraft({this.start = '', this.end = ''});
+  _SlotDraft({this.start = '', this.end = '', this.weekday});
 
   String start;
   String end;
+  final int? weekday;
 }
 
-String? _durationError(String? value, {required int min}) {
+String? _durationError(String? value, {required int min, required int max}) {
   final text = value?.trim() ?? '';
   if (text.isEmpty) return null;
   final minutes = int.tryParse(text);
-  return minutes == null || minutes < min || minutes > 1440
-      ? '请输入 $min–1440 分钟'
+  return minutes == null || minutes < min || minutes > max
+      ? '请输入 $min–$max 分钟'
       : null;
 }
 
@@ -393,12 +500,18 @@ String _formatTime(int minute) =>
 
 String _durationLabel(int? minutes) => minutes == null ? '未设置' : '$minutes 分钟';
 
+String _weekdayLabel(int weekday) => '周${'一二三四五六日'[weekday - 1]}';
+
+String _slotsTitle(List<AgentPreferredSlot>? slots) =>
+    slots?.any((slot) => slot.weekday != null) == true ? '偏好时段' : '每天偏好时段';
+
 String _slotsLabel(List<AgentPreferredSlot>? slots) =>
     slots == null || slots.isEmpty
     ? '未设置'
     : slots
           .map(
             (slot) =>
+                '${slot.weekday == null ? '' : '${_weekdayLabel(slot.weekday!)} '}'
                 '${_formatTime(slot.startMinute)}–${_formatTime(slot.endMinute)}',
           )
           .join('、');

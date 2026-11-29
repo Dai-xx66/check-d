@@ -5,6 +5,7 @@ import 'package:check_d/core/theme/app_skin.dart';
 import 'package:check_d/core/theme/app_theme.dart';
 import 'package:check_d/features/agent/application/agent_providers.dart';
 import 'package:check_d/features/agent/data/agent_gateway.dart';
+import 'package:check_d/features/agent/data/agent_preference_rpc.dart';
 import 'package:check_d/features/agent/data/agent_repository.dart';
 import 'package:check_d/features/agent/domain/agent_models.dart';
 import 'package:check_d/features/agent/presentation/agent_page.dart';
@@ -12,6 +13,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
   for (final width in [390.0, 1280.0]) {
@@ -109,6 +111,161 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'cloud preference conflict requires review before save and clear',
+    (tester) async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final repository = _FakeRepository(database);
+      addTearDown(() async {
+        await repository.close();
+        await database.close();
+      });
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const stamp = '2026-11-28T08:30:00Z';
+      var version = 1;
+      var stored = <String, Object?>{
+        'preferred_slots': [
+          {'weekday': 1, 'start_minute': 540, 'end_minute': 600},
+        ],
+        'focus_minutes': 25,
+        'break_minutes': 5,
+        'source': 'explicit',
+      };
+      final writes = <Map<String, Object?>>[];
+      var reads = 0;
+      final rpc = AgentPreferenceRpc(
+        ownerId: 'owner-a',
+        isCurrentOwner: () => true,
+        transport: (function, arguments) async {
+          if (function == 'get_preference_profile') {
+            reads++;
+            return {
+              ...stored,
+              'status': 'ok',
+              'schema_version': 1,
+              'data_version': version,
+              'confirmed_at': stamp,
+              'updated_at': stamp,
+            };
+          }
+          writes.add(arguments);
+          if (arguments['p_expected_version'] != version) {
+            throw const PostgrestException(
+              code: '40001',
+              message: 'VERSION_CONFLICT',
+            );
+          }
+          stored = Map<String, Object?>.from(arguments['p_profile']! as Map)
+            ..remove('confirm');
+          return {
+            'saved': true,
+            'user_id': 'owner-a',
+            'source': 'explicit',
+            'data_version': ++version,
+            'schema_version': 1,
+            'confirmed_at': stamp,
+          };
+        },
+      );
+      await tester.pumpWidget(
+        _host(repository, _FakeGateway(), preferenceRpc: rpc),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> tap(Finder element) async {
+        await tester.ensureVisible(element);
+        await tester.tap(element);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> tapText(String text) => tap(find.text(text));
+      Finder field(String label) => find.widgetWithText(TextFormField, label);
+
+      Future<void> enter(String label, String value) async {
+        await tester.ensureVisible(field(label));
+        await tester.enterText(field(label), value);
+        await tester.pumpAndSettle();
+      }
+
+      String? displayedValue(String label) =>
+          tester.widget<TextFormField>(field(label)).initialValue;
+
+      await tapText('目标与资料');
+      await tapText('编辑偏好');
+      expect(reads, 1);
+      expect(displayedValue('专注时长'), '25');
+      expect(displayedValue('周一 开始时间'), '09:00');
+      await enter('专注时长', '45');
+      // The same account saves from another device while this draft is open.
+      version = 2;
+      stored = {
+        ...stored,
+        'preferred_slots': [
+          {'weekday': 3, 'start_minute': 1080, 'end_minute': 1140},
+        ],
+        'focus_minutes': 35,
+        'break_minutes': 0,
+      };
+      await tapText('保存偏好');
+      expect(find.textContaining('已读取新版本，请核对后重新确认'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '保存偏好'))
+            .onPressed,
+        isNull,
+      );
+      expect(writes.map((write) => write['p_expected_version']), [1]);
+      expect(reads, 2);
+
+      await tapText('取消');
+      await tapText('编辑偏好');
+      expect(displayedValue('专注时长'), '35');
+      expect(displayedValue('休息间隔'), '0');
+      expect(displayedValue('周三 开始时间'), '18:00');
+      await enter('专注时长', '40');
+      await tapText('保存偏好');
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(writes.map((write) => write['p_expected_version']), [1, 2]);
+      expect(writes.last['p_profile'], {
+        'preferred_slots': [
+          {'weekday': 3, 'start_minute': 1080, 'end_minute': 1140},
+        ],
+        'focus_minutes': 40,
+        'break_minutes': 0,
+        'source': 'explicit',
+        'confirm': true,
+      });
+
+      await tapText('编辑偏好');
+      await tap(find.byTooltip('移除此时段'));
+      await enter('专注时长', '');
+      await enter('休息间隔', '');
+      await tapText('保存偏好');
+      expect(find.text('清空学习偏好？'), findsOneWidget);
+      expect(writes, hasLength(2));
+      await tapText('返回编辑');
+      expect(writes, hasLength(2));
+      await tapText('保存偏好');
+      await tapText('确认清空');
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(writes.map((write) => write['p_expected_version']), [1, 2, 3]);
+      expect(writes.last['p_profile'], {
+        'preferred_slots': <Object?>[],
+        'focus_minutes': null,
+        'break_minutes': null,
+        'source': 'explicit',
+        'confirm': true,
+      });
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+    },
+  );
 
   for (final confirmingClear in [false, true]) {
     testWidgets(
@@ -538,12 +695,18 @@ class _TestOwner extends Notifier<String> {
   void change(String value) => state = value;
 }
 
-Widget _host(_FakeRepository repository, _FakeGateway gateway) => ProviderScope(
+Widget _host(
+  _FakeRepository repository,
+  _FakeGateway gateway, {
+  AgentPreferenceRpc? preferenceRpc,
+}) => ProviderScope(
   overrides: [
     agentOwnerProvider.overrideWithValue('owner-a'),
     agentOwnerGuardProvider.overrideWithValue((_) => true),
     agentRepositoryProvider.overrideWithValue(repository),
     agentGatewayProvider.overrideWithValue(gateway),
+    if (preferenceRpc != null)
+      agentPreferenceRpcProvider.overrideWithValue(preferenceRpc),
   ],
   child: MaterialApp(
     theme: AppTheme.build(AppSkin.slate),

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:check_d/core/database/app_database.dart';
@@ -52,6 +53,9 @@ void main() {
           'break_minutes': 5,
           'source': 'explicit',
           'updated_at': time.toIso8601String(),
+          'schema_version': 1,
+          'data_version': null,
+          'confirmed_at': time.toIso8601String(),
         });
         expect((await reopened.loadWorkspace()).profile['notes'], '已有资料');
         final other = AgentRepository(database: database, userId: 'account-b');
@@ -59,6 +63,58 @@ void main() {
       } finally {
         await database.close();
       }
+    },
+  );
+
+  test(
+    'legacy preference rows keep their values without a server receipt',
+    () async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final legacyTime = DateTime.utc(2026, 11, 24, 15);
+      final saveTime = legacyTime.add(const Duration(days: 1));
+      await database
+          .into(database.appSettings)
+          .insert(
+            AppSettingsCompanion.insert(
+              key: 'agent.v1:account-a:preferences',
+              value: jsonEncode({
+                'preferred_slots': [
+                  {'start_minute': 480, 'end_minute': 540},
+                ],
+                'focus_minutes': 4,
+                'break_minutes': 0,
+                'source': 'explicit',
+                'updated_at': legacyTime.toIso8601String(),
+              }),
+              updatedAt: legacyTime,
+            ),
+          );
+      final repository = AgentRepository(
+        database: database,
+        userId: 'account-a',
+        clock: () => saveTime,
+      );
+      final legacy = (await repository.loadPreferences())!;
+      expect(legacy.schemaVersion, 1);
+      expect(legacy.dataVersion, isNull);
+      expect(legacy.confirmedAt, isNull);
+      expect(legacy.updatedAt, legacyTime);
+      expect(legacy.focusMinutes, 4);
+      expect(legacy.breakMinutes, 0);
+      expect(legacy.preferredSlots.single.weekday, isNull);
+      expect(() => legacy.toRpcWriteJson(), throwsFormatException);
+
+      await repository.savePreferences(
+        preferredSlots: legacy.preferredSlots,
+        focusMinutes: legacy.focusMinutes,
+        breakMinutes: legacy.breakMinutes,
+      );
+      final saved = (await repository.loadPreferences())!;
+      expect(saved.confirmedAt, saveTime);
+      expect(saved.dataVersion, isNull);
+      expect(saved.focusMinutes, 4);
+      expect(saved.breakMinutes, 0);
     },
   );
 
