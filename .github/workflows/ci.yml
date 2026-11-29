@@ -107,7 +107,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          # 用项目 pubspec.lock 声明的版本（dart >=3.12.0 / flutter >=3.44.0），
+          # 不跟 stable 最新走：stable 已经比项目目标新，会把「material.dart 已弃用」
+          # 这类与项目无关的提示算进 analyze 结果。
+          flutter-version: 3.44.0
           cache: true
       - run: dart format --output=none --set-exit-if-changed lib test
 
@@ -120,7 +123,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          # 用项目 pubspec.lock 声明的版本（dart >=3.12.0 / flutter >=3.44.0），
+          # 不跟 stable 最新走：stable 已经比项目目标新，会把「material.dart 已弃用」
+          # 这类与项目无关的提示算进 analyze 结果。
+          flutter-version: 3.44.0
           cache: true
       - run: flutter pub get
       - run: flutter analyze
@@ -132,7 +138,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          # 用项目 pubspec.lock 声明的版本（dart >=3.12.0 / flutter >=3.44.0），
+          # 不跟 stable 最新走：stable 已经比项目目标新，会把「material.dart 已弃用」
+          # 这类与项目无关的提示算进 analyze 结果。
+          flutter-version: 3.44.0
           cache: true
       - run: flutter pub get
       - run: flutter test --reporter expanded
