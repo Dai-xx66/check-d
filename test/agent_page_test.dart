@@ -91,6 +91,16 @@ void main() {
         await enter('专注时长', '');
         await enter('休息间隔', '');
         await tapText('保存偏好');
+        expect(find.text('清空学习偏好？'), findsOneWidget);
+        expect(await tester.runAsync(repository.loadPreferences), isNotNull);
+        await tapText('返回编辑');
+        expect(find.text('编辑学习偏好'), findsOneWidget);
+        final afterCancel = await tester.runAsync(repository.loadPreferences);
+        expect(afterCancel?.preferredSlots, hasLength(2));
+        expect(afterCancel?.focusMinutes, 40);
+        expect(afterCancel?.breakMinutes, 0);
+        await tapText('保存偏好');
+        await tapText('确认清空');
         expect(find.text('每天偏好时段  未设置'), findsOneWidget);
         expect(await tester.runAsync(repository.loadPreferences), isNull);
         expect(tester.takeException(), isNull);
@@ -100,81 +110,95 @@ void main() {
     );
   }
 
-  testWidgets(
-    'changing accounts closes the preference editor and hides its draft',
-    (tester) async {
-      final database = AppDatabase.forTesting(NativeDatabase.memory());
-      final firstAccount = AgentRepository(
-        database: database,
-        userId: 'owner-a',
-      );
-      addTearDown(database.close);
-      await tester.runAsync(
-        () => firstAccount.savePreferences(
-          preferredSlots: const [],
-          focusMinutes: 42,
-          breakMinutes: null,
-        ),
-      );
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            agentOwnerProvider.overrideWith(
-              (ref) => ref.watch(_testOwnerProvider),
-            ),
-            agentOwnerGuardProvider.overrideWith(
-              (ref) =>
-                  (owner) => owner == ref.read(agentOwnerProvider),
-            ),
-            agentRepositoryProvider.overrideWith((ref) {
-              final owner = ref.watch(agentOwnerProvider);
-              return AgentRepository(
-                database: database,
-                userId: owner,
-                isCurrentOwner: () => ref.read(agentOwnerGuardProvider)(owner),
-              );
-            }),
-            agentWorkspaceProvider.overrideWith(
-              (ref) => Stream.value(const AgentWorkspace()),
-            ),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.build(AppSkin.slate),
-            home: const AgentPage(),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      final container = ProviderScope.containerOf(
-        tester.element(find.byType(AgentPage)),
-      );
-      await tester.tap(find.text('目标与资料'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('42 分钟'), findsOneWidget);
-      await tester.tap(find.text('编辑偏好'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.widgetWithText(TextFormField, '专注时长'), '70');
-      container.read(_testOwnerProvider.notifier).change('owner-b');
-      await tester.pumpAndSettle();
-      expect(find.byType(AgentPage), findsOneWidget);
-      expect(find.byType(AlertDialog), findsNothing);
-      expect(find.textContaining('42 分钟'), findsNothing);
-      expect(find.textContaining('70 分钟'), findsNothing);
-      expect(
-        (await tester.runAsync(firstAccount.loadPreferences))?.focusMinutes,
-        42,
-      );
-      expect(
+  for (final confirmingClear in [false, true]) {
+    testWidgets(
+      confirmingClear
+          ? 'changing accounts dismisses pending preference clear confirmation'
+          : 'changing accounts closes the preference editor and hides its draft',
+      (tester) async {
+        final database = AppDatabase.forTesting(NativeDatabase.memory());
+        final firstAccount = AgentRepository(
+          database: database,
+          userId: 'owner-a',
+        );
+        addTearDown(database.close);
         await tester.runAsync(
-          container.read(agentRepositoryProvider).loadPreferences,
-        ),
-        isNull,
-      );
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(Duration.zero);
-    },
-  );
+          () => firstAccount.savePreferences(
+            preferredSlots: const [],
+            focusMinutes: 42,
+            breakMinutes: null,
+          ),
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              agentOwnerProvider.overrideWith(
+                (ref) => ref.watch(_testOwnerProvider),
+              ),
+              agentOwnerGuardProvider.overrideWith(
+                (ref) =>
+                    (owner) => owner == ref.read(agentOwnerProvider),
+              ),
+              agentRepositoryProvider.overrideWith((ref) {
+                final owner = ref.watch(agentOwnerProvider);
+                return AgentRepository(
+                  database: database,
+                  userId: owner,
+                  isCurrentOwner: () =>
+                      ref.read(agentOwnerGuardProvider)(owner),
+                );
+              }),
+              agentWorkspaceProvider.overrideWith(
+                (ref) => Stream.value(const AgentWorkspace()),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.build(AppSkin.slate),
+              home: const AgentPage(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(AgentPage)),
+        );
+        await tester.tap(find.text('目标与资料'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('42 分钟'), findsOneWidget);
+        await tester.tap(find.text('编辑偏好'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextFormField, '专注时长'),
+          confirmingClear ? '' : '70',
+        );
+        if (confirmingClear) {
+          await tester.tap(find.text('保存偏好'));
+          await tester.pumpAndSettle();
+          expect(find.text('清空学习偏好？'), findsOneWidget);
+        }
+        container.read(_testOwnerProvider.notifier).change('owner-b');
+        await tester.pumpAndSettle();
+        expect(find.byType(AgentPage), findsOneWidget);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.textContaining('42 分钟'), findsNothing);
+        expect(find.text('确认清空'), findsNothing);
+        expect(find.textContaining('70 分钟'), findsNothing);
+        expect(
+          (await tester.runAsync(firstAccount.loadPreferences))?.focusMinutes,
+          42,
+        );
+        expect(
+          await tester.runAsync(
+            container.read(agentRepositoryProvider).loadPreferences,
+          ),
+          isNull,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(Duration.zero);
+      },
+    );
+  }
 
   for (final width in [390.0, 1280.0]) {
     testWidgets(

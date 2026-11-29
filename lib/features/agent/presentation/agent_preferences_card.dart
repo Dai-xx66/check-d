@@ -116,6 +116,7 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
   late String _focus = widget.profile?.focusMinutes?.toString() ?? '';
   late String _break = widget.profile?.breakMinutes?.toString() ?? '';
   bool _saving = false;
+  bool _confirmingClear = false;
   String? _error;
 
   @override
@@ -123,6 +124,24 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
     ref.listen(agentOwnerProvider, (_, owner) {
       if (owner != widget.owner) _close();
     });
+    if (_confirmingClear) {
+      return AlertDialog(
+        title: const Text('清空学习偏好？'),
+        content: const Text('偏好时段、专注时长和休息间隔将恢复为未设置。'),
+        actions: [
+          TextButton(
+            onPressed: _saving
+                ? null
+                : () => setState(() => _confirmingClear = false),
+            child: const Text('返回编辑'),
+          ),
+          FilledButton(
+            onPressed: _saving ? null : () => _save(confirmClear: true),
+            child: Text(_saving ? '清空中…' : '确认清空'),
+          ),
+        ],
+      );
+    }
     return AlertDialog(
       title: const Text('编辑学习偏好'),
       scrollable: true,
@@ -177,7 +196,7 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
               ),
               const SizedBox(height: 6),
               Text(
-                '时长可留空。清空后保存即为未设置。',
+                '时长可留空。清空已保存的偏好时需要确认。',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               if (_error case final error?) ...[
@@ -288,10 +307,29 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
     return null;
   }
 
-  Future<void> _save() async {
-    if (_saving || !_form.currentState!.validate()) return;
+  Future<void> _save({bool confirmClear = false}) async {
+    if (_saving || _confirmingClear != confirmClear) return;
+    if (!confirmClear && !_form.currentState!.validate()) return;
     if (!ref.read(agentOwnerGuardProvider)(widget.owner)) {
       _close();
+      return;
+    }
+    final slots = [
+      for (final slot in _slots)
+        if (slot.start.trim().isNotEmpty)
+          AgentPreferredSlot(
+            startMinute: _parseTime(slot.start)!,
+            endMinute: _parseTime(slot.end, end: true)!,
+          ),
+    ];
+    final focus = int.tryParse(_focus.trim());
+    final rest = int.tryParse(_break.trim());
+    if (!confirmClear &&
+        widget.profile?.isEmpty == false &&
+        slots.isEmpty &&
+        focus == null &&
+        rest == null) {
+      setState(() => _confirmingClear = true);
       return;
     }
     setState(() {
@@ -302,16 +340,9 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
       await ref
           .read(agentRepositoryProvider)
           .savePreferences(
-            preferredSlots: [
-              for (final slot in _slots)
-                if (slot.start.trim().isNotEmpty)
-                  AgentPreferredSlot(
-                    startMinute: _parseTime(slot.start)!,
-                    endMinute: _parseTime(slot.end, end: true)!,
-                  ),
-            ],
-            focusMinutes: int.tryParse(_focus.trim()),
-            breakMinutes: int.tryParse(_break.trim()),
+            preferredSlots: slots,
+            focusMinutes: focus,
+            breakMinutes: rest,
           );
       if (mounted && ref.read(agentOwnerGuardProvider)(widget.owner)) {
         _close(true);
@@ -320,6 +351,7 @@ class _PreferenceDialogState extends ConsumerState<_PreferenceDialog> {
       if (!mounted || !ref.read(agentOwnerGuardProvider)(widget.owner)) return;
       setState(() {
         _saving = false;
+        _confirmingClear = false;
         _error = error is AgentException ? error.message : '偏好未保存，请重试。';
       });
     }
