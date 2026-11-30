@@ -3,8 +3,8 @@
 -- 单一 schema 目标 + 旧 schema 收敛 + 目标一致性校验（fail-closed）
 --
 -- 【来源与责任划分】
---   表结构、RLS、6 个函数源自 M3 在 PR #24 提交的审批链审查稿。
---   PR #23 将正式迁移合入 main，早期审查副本可通过 Git 历史查阅。
+--   表结构、RLS、6 个函数：原样取自 M3 的 202611230003_approval_chain_v1.sql
+--     （她在 PR #24 的 docs/integration/m3-sql-review/forward/ 下提供，本文件是它的唯一入库副本）。
 --   段 2「收敛」与段 5「校验」由 M1 追加，用于回应 M0 2026-11-29 收口指令第二节：
 --     旧库里这四张表已存在但缺列/默认值不符，而 create table if not exists 不会修既有表,
 --     于是「跑完 migration」和「schema 达标」是两件事。本文件把两者合并。
@@ -13,7 +13,9 @@
 --   函数 create or replace、策略 drop if exists 后重建。
 -- 【fail-closed】段 5 逐列比对类型/可空/默认值，任何一项不达标直接 raise，
 --   不让「脚本跑过了」被当成「schema 对了」。类型冲突不自动改（可能有损），直接报 BLOCKED。
--- 【回滚】见 supabase/migrations/rollback/202611230003_approval_chain_v1_rollback.sql。
+-- 【回滚】supabase/migrations/rollback/202611230003_approval_chain_v1_rollback.sql
+--   （2026-11-30 修正：此前指向 docs/integration/ 下的副本；那份是 PR #24 的文档副本，
+--     合并后不应再作为回滚来源。仓库内唯一回滚入口是上面这一份。）
 -- =====================================================================
 
 -- ---------- 目标列规格（本文件唯一的「应该长什么样」定义） ----------
