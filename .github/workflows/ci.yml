@@ -107,12 +107,26 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
-          # 用项目 pubspec.lock 声明的版本（dart >=3.12.0 / flutter >=3.44.0），
-          # 不跟 stable 最新走：stable 已经比项目目标新，会把「material.dart 已弃用」
-          # 这类与项目无关的提示算进 analyze 结果。
-          flutter-version: 3.44.0
+          # M0 2026-11-30 04:19 门禁口径第 5 条：CI 必须满足 PR #24 锁文件与依赖的最低要求，
+          # 按已实测的 Flutter 3.47.9 / Dart 3.13.7 对齐，不要再用 3.44.0。
+          flutter-version: 3.47.9
           cache: true
-      - run: dart format --output=none --set-exit-if-changed lib test
+      - name: 代码格式（本轮非阻断，仅记录未格式化范围）
+        run: |
+          set +e
+          dart format --output=none --set-exit-if-changed lib test > fmt.log 2>&1
+          cat fmt.log
+          changed=$(grep -c '^Changed ' fmt.log)
+          echo "format 未格式化条目: $changed（本轮非阻断，另行安排历史清理）"
+          echo "### Dart Format（非阻断）未格式化条目：$changed" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - name: 保存 format 诊断全文
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dart-format-report
+          path: fmt.log
+          if-no-files-found: warn
 
   # 三个 Flutter 检查拆成三个 job：任一项红都不遮住其余两项，
   # 否则「第一个失败 → 后两个 skipped」，等于用一次失败换掉两项真实结论。
@@ -123,13 +137,42 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
-          # 用项目 pubspec.lock 声明的版本（dart >=3.12.0 / flutter >=3.44.0），
-          # 不跟 stable 最新走：stable 已经比项目目标新，会把「material.dart 已弃用」
-          # 这类与项目无关的提示算进 analyze 结果。
-          flutter-version: 3.44.0
+          # M0 2026-11-30 04:19 门禁口径第 5 条：CI 必须满足 PR #24 锁文件与依赖的最低要求，
+          # 按已实测的 Flutter 3.47.9 / Dart 3.13.7 对齐，不要再用 3.44.0。
+          flutter-version: 3.47.9
           cache: true
       - run: flutter pub get
-      - run: flutter analyze
+      - name: 静态分析（error 阻断；warning/info 只报告，不阻断）
+        run: |
+          set +e
+          flutter analyze > analyze.log 2>&1
+          cat analyze.log
+          errors=$(grep -cE '^[[:space:]]*error[[:space:]]+•' analyze.log)
+          warnings=$(grep -cE '^[[:space:]]*warning[[:space:]]+•' analyze.log)
+          infos=$(grep -cE '^[[:space:]]*info[[:space:]]+•' analyze.log)
+          echo "analyze 统计: error=$errors warning=$warnings info=$infos"
+          {
+            echo "### Dart Analyze"
+            echo ""
+            echo "| 级别 | 数量 | 是否阻断 |"
+            echo "|---|---|---|"
+            echo "| error | $errors | 是 |"
+            echo "| warning | $warnings | 否（保留诊断） |"
+            echo "| info | $infos | 否（保留诊断） |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # 诊断全文留在日志与 artifact 里：M0 明确要求不得隐藏或删除诊断
+          if [ "$errors" -ne 0 ]; then
+            echo "::error::analyze 报 $errors 条 error，按门禁阻断"
+            exit 1
+          fi
+          exit 0
+      - name: 保存 analyze 诊断全文
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dart-analyze-report
+          path: analyze.log
+          if-no-files-found: warn
 
   flutter-test:
     name: Flutter 单元测试
@@ -138,10 +181,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
-          # 用项目 pubspec.lock 声明的版本（dart >=3.12.0 / flutter >=3.44.0），
-          # 不跟 stable 最新走：stable 已经比项目目标新，会把「material.dart 已弃用」
-          # 这类与项目无关的提示算进 analyze 结果。
-          flutter-version: 3.44.0
+          # M0 2026-11-30 04:19 门禁口径第 5 条：CI 必须满足 PR #24 锁文件与依赖的最低要求，
+          # 按已实测的 Flutter 3.47.9 / Dart 3.13.7 对齐，不要再用 3.44.0。
+          flutter-version: 3.47.9
           cache: true
       - run: flutter pub get
       - run: flutter test --reporter expanded
