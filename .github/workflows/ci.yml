@@ -1,0 +1,189 @@
+name: CI
+
+# 最小可用 CI。目的：让「CI 全绿」这句话有可判定对象。
+# 现状：本仓库此前没有任何 CI 配置，check runs = 0，因此「无检查」既不能算绿也不能算红。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------
+  # 1. M1 数据层契约测试（纯标准库，无外部依赖）
+  # ---------------------------------------------------------------
+  python-contract:
+    name: M1 契约测试 (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 跑 tools/m1-context 全部测试
+        working-directory: tools/m1-context
+        run: |
+          python -m unittest discover -p 'test_*.py' -v
+
+  # ---------------------------------------------------------------
+  # 2. SQL 迁移：真起一个 PostgreSQL，把迁移从头执行并验证三条路径
+  # ---------------------------------------------------------------
+  sql-migrations:
+    name: SQL 迁移与 schema 路径 (PostgreSQL 17)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: postgres
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPORT: "5432"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 psql 客户端
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: 确认数据库可用
+        run: psql -d postgres -c 'select version();'
+
+      - name: 三条 schema 路径（空库 / 旧库升级 / 失败即阻断）
+        working-directory: tools/m1-context/isolated
+        run: python run_schema_paths.py --pg-bin /usr/bin --port 5432
+
+      - name: 正反向往返（前滚 → 倒序回滚 → 重放）
+        working-directory: tools/m1-context/isolated
+        run: python run_rollback_roundtrip.py --pg-bin /usr/bin --port 5432
+
+      - name: 隔离库行为验证（RLS / 幂等 / 权限 / 排期 / 完整链路 / 偏好三态）
+        working-directory: tools/m1-context/isolated
+        run: python run_isolated_verify.py --pg-bin /usr/bin --port 5432
+
+      - name: 上传验证证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-evidence
+          path: tools/m1-context/isolated/evidence/
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------
+  # 3. Flutter 侧：格式 / 静态分析 / 测试
+  #    注意：这些步骤在提交时没有本地预跑过（开发机无 Flutter SDK）。
+  #    首次运行结果以 CI 输出为准；若红，属仓库现状，需单独一次修复提交。
+  # ---------------------------------------------------------------
+  flutter-format:
+    name: Flutter 代码格式
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          # M0 2026-11-30 04:19 门禁口径第 5 条：CI 必须满足 PR #24 锁文件与依赖的最低要求，
+          # 按已实测的 Flutter 3.47.9 / Dart 3.13.7 对齐，不要再用 3.44.0。
+          flutter-version: 3.47.9
+          cache: true
+      - name: 代码格式（本轮非阻断，仅记录未格式化范围）
+        run: |
+          set +e
+          dart format --output=none --set-exit-if-changed lib test > fmt.log 2>&1
+          cat fmt.log
+          changed=$(grep -c '^Changed ' fmt.log)
+          echo "format 未格式化条目: $changed（本轮非阻断，另行安排历史清理）"
+          echo "### Dart Format（非阻断）未格式化条目：$changed" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - name: 保存 format 诊断全文
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dart-format-report
+          path: fmt.log
+          if-no-files-found: warn
+
+  # 三个 Flutter 检查拆成三个 job：任一项红都不遮住其余两项，
+  # 否则「第一个失败 → 后两个 skipped」，等于用一次失败换掉两项真实结论。
+  flutter-analyze:
+    name: Flutter 静态分析
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          # M0 2026-11-30 04:19 门禁口径第 5 条：CI 必须满足 PR #24 锁文件与依赖的最低要求，
+          # 按已实测的 Flutter 3.47.9 / Dart 3.13.7 对齐，不要再用 3.44.0。
+          flutter-version: 3.47.9
+          cache: true
+      - run: flutter pub get
+      - name: 静态分析（error 阻断；warning/info 只报告，不阻断）
+        run: |
+          set +e
+          flutter analyze > analyze.log 2>&1
+          cat analyze.log
+          errors=$(grep -cE '^[[:space:]]*error[[:space:]]+•' analyze.log)
+          warnings=$(grep -cE '^[[:space:]]*warning[[:space:]]+•' analyze.log)
+          infos=$(grep -cE '^[[:space:]]*info[[:space:]]+•' analyze.log)
+          echo "analyze 统计: error=$errors warning=$warnings info=$infos"
+          {
+            echo "### Dart Analyze"
+            echo ""
+            echo "| 级别 | 数量 | 是否阻断 |"
+            echo "|---|---|---|"
+            echo "| error | $errors | 是 |"
+            echo "| warning | $warnings | 否（保留诊断） |"
+            echo "| info | $infos | 否（保留诊断） |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # 诊断全文留在日志与 artifact 里：M0 明确要求不得隐藏或删除诊断
+          if [ "$errors" -ne 0 ]; then
+            echo "::error::analyze 报 $errors 条 error，按门禁阻断"
+            exit 1
+          fi
+          exit 0
+      - name: 保存 analyze 诊断全文
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dart-analyze-report
+          path: analyze.log
+          if-no-files-found: warn
+
+  flutter-test:
+    name: Flutter 单元测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          # M0 2026-11-30 04:19 门禁口径第 5 条：CI 必须满足 PR #24 锁文件与依赖的最低要求，
+          # 按已实测的 Flutter 3.47.9 / Dart 3.13.7 对齐，不要再用 3.44.0。
+          flutter-version: 3.47.9
+          cache: true
+      - run: flutter pub get
+      - run: flutter test --reporter expanded
