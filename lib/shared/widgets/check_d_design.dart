@@ -186,12 +186,7 @@ class CheckDSurface extends StatelessWidget {
       curve: AppMotion.curve,
       decoration: surfaceDecoration,
       padding: padding,
-      child: CustomPaint(
-        foregroundPainter: _isGlass(level)
-            ? _GlassRimPainter(radius: resolvedRadius, color: AppColors.border)
-            : null,
-        child: child,
-      ),
+      child: child,
     );
 
     return AnimatedContainer(
@@ -338,37 +333,6 @@ class _CheckDHoverLiftState extends State<CheckDHoverLift> {
       ),
     );
   }
-}
-
-class _GlassRimPainter extends CustomPainter {
-  const _GlassRimPainter({required this.radius, required this.color});
-
-  final BorderRadius radius;
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final path = Path()..addRRect(radius.toRRect(rect).deflate(.55));
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1
-      ..shader = LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [
-          color,
-          color.withValues(alpha: .35),
-          color.withValues(alpha: .15),
-        ],
-        stops: [0, .62, 1],
-      ).createShader(rect);
-    canvas.drawPath(path, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _GlassRimPainter oldDelegate) =>
-      oldDelegate.radius != radius || oldDelegate.color != color;
 }
 
 class _CheckDPressableState extends State<CheckDPressable> {

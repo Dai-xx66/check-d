@@ -12,6 +12,7 @@ import '../../../shared/widgets/check_d_design.dart';
 import '../../../shared/widgets/mascot.dart';
 import '../application/agent_providers.dart';
 import '../application/agent_reminder_providers.dart';
+import '../application/school_timetable_import.dart';
 import '../data/agent_attachment_service.dart';
 import '../domain/agent_models.dart';
 import 'agent_behavior_card.dart';
@@ -24,13 +25,13 @@ class AgentEntryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => CheckDSurface(
     level: CheckDSurfaceLevel.glassSoft,
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-    child: Material(
-      color: Colors.transparent,
+    child: CheckDPressable(
+      borderRadius: const BorderRadius.all(AppRadius.importantCard),
+      onTap: () => openCheckDAgent(context),
       child: ListTile(
         dense: compact,
         visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
-        contentPadding: EdgeInsets.zero,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
         leading: Icon(
           Icons.auto_awesome_outlined,
           color: AppColors.primaryStrong,
@@ -41,7 +42,6 @@ class AgentEntryCard extends StatelessWidget {
         ),
         subtitle: compact ? null : const Text('聊目标、看课表，也能修改真实日程'),
         trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: () => openCheckDAgent(context),
       ),
     ),
   );
@@ -50,6 +50,39 @@ class AgentEntryCard extends StatelessWidget {
 Future<void> openCheckDAgent(BuildContext context) => Navigator.of(
   context,
 ).push<void>(checkDPageRoute<void>(builder: (_) => const AgentPage()));
+
+const _schoolCourseImportRequest =
+    '请从教务课表提取课程。识别学年、学期、第一周日期和学期结束日期，匹配已有学期。'
+    '明确的课程用新增课程提案预览，列出课程名、星期、起止时间、教室和周次。'
+    '匹配不到已有学期时，请在每项提案中填入课表明确给出的完整学期名称和起止日期。'
+    '缺少排课所需的学期日期或节次时间时先问我，保留现有课程，确认后再写入。';
+
+Future<void> openCheckDCourseImport(BuildContext context, WidgetRef ref) async {
+  if (!await _stageSchoolTimetable(context, ref) || !context.mounted) return;
+  await Navigator.of(
+    context,
+  ).push<void>(checkDPageRoute<void>(builder: (_) => const AgentPage()));
+}
+
+Future<bool> _stageSchoolTimetable(BuildContext context, WidgetRef ref) async {
+  if (ref.read(agentInteractionProvider).busy) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('小羊正在处理上一条请求，请稍后再导入。')));
+    return false;
+  }
+  final owner = ref.read(agentOwnerProvider);
+  final attachment = await Navigator.of(context).push<AgentAttachment>(
+    checkDPageRoute<AgentAttachment>(builder: (_) => const AgentSchoolPage()),
+  );
+  if (attachment == null ||
+      !context.mounted ||
+      !ref.read(agentOwnerGuardProvider)(owner)) {
+    return false;
+  }
+  ref.read(agentInteractionProvider.notifier).addAttachments([attachment]);
+  return ref.read(agentInteractionProvider).attachments.contains(attachment);
+}
 
 Future<T?> _showSettledDialog<T>({
   required BuildContext context,
@@ -135,6 +168,7 @@ class _AgentPageState extends ConsumerState<AgentPage> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final wide = constraints.maxWidth >= 1000;
+            final compactTabs = constraints.maxWidth < 460;
             final content = workspace.when(
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (_, _) => Center(
@@ -151,7 +185,13 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                 ),
               ),
               data: (value) => _view == 1
-                  ? _resources(value)
+                  ? Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 780),
+                        child: _resources(value),
+                      ),
+                    )
                   : _view == 2
                   ? _history(value)
                   : wide
@@ -163,7 +203,9 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                           child: _resources(value, compact: true),
                         ),
                         const SizedBox(width: 16),
-                        Expanded(child: _chat(value, interaction)),
+                        Expanded(
+                          child: _chat(value, interaction, showFeedback: false),
+                        ),
                       ],
                     )
                   : _chat(value, interaction),
@@ -181,9 +223,16 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                         child: Row(
                           children: [
                             Expanded(
-                              child: Text(
-                                '把想法变成可执行的安排',
-                                style: TextStyle(color: AppColors.muted),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: TextButton.icon(
+                                  onPressed: _showWorkBuddyGuide,
+                                  icon: const Icon(
+                                    Icons.extension_outlined,
+                                    size: 17,
+                                  ),
+                                  label: const Text('在 WorkBuddy 使用 CheckD'),
+                                ),
                               ),
                             ),
                             _Pill(
@@ -195,21 +244,27 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                       ),
                       SegmentedButton<int>(
                         showSelectedIcon: false,
-                        segments: const [
+                        segments: [
                           ButtonSegment(
                             value: 0,
-                            icon: Icon(Icons.chat_bubble_outline_rounded),
-                            label: Text('对话'),
+                            icon: compactTabs
+                                ? null
+                                : const Icon(Icons.chat_bubble_outline_rounded),
+                            label: const Text('对话'),
                           ),
                           ButtonSegment(
                             value: 1,
-                            icon: Icon(Icons.flag_outlined),
-                            label: Text('目标与资料'),
+                            icon: compactTabs
+                                ? null
+                                : const Icon(Icons.flag_outlined),
+                            label: const Text('目标与资料'),
                           ),
                           ButtonSegment(
                             value: 2,
-                            icon: Icon(Icons.history_rounded),
-                            label: Text('变更记录'),
+                            icon: compactTabs
+                                ? null
+                                : const Icon(Icons.history_rounded),
+                            label: const Text('变更记录'),
                           ),
                         ],
                         selected: {_view},
@@ -226,7 +281,7 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                             color: AppColors.accentMint,
                           ),
                         ),
-                      if (interaction.error case final error?)
+                      if (interaction.error case final error? when _view != 0)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: _Notice(
@@ -281,8 +336,9 @@ class _AgentPageState extends ConsumerState<AgentPage> {
 
   Widget _chat(
     AgentWorkspace workspace,
-    AgentInteractionState interaction,
-  ) => Column(
+    AgentInteractionState interaction, {
+    bool showFeedback = true,
+  }) => Column(
     children: [
       Expanded(
         child: CheckDSurface(
@@ -336,6 +392,14 @@ class _AgentPageState extends ConsumerState<AgentPage> {
               ],
               for (final message in workspace.messages)
                 _MessageBubble(message: message),
+              if (interaction.error case final error?)
+                _MessageBubble(
+                  message: AgentChatMessage(
+                    role: 'assistant',
+                    text: error,
+                    createdAt: DateTime.now(),
+                  ),
+                ),
               if (workspace.notices.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 for (final notice in workspace.notices.reversed.take(3))
@@ -370,7 +434,7 @@ class _AgentPageState extends ConsumerState<AgentPage> {
         ),
       ),
       const SizedBox(height: 10),
-      _composerPanel(interaction),
+      _composerPanel(interaction, showFeedback: showFeedback),
     ],
   );
 
@@ -382,115 +446,153 @@ class _AgentPageState extends ConsumerState<AgentPage> {
     },
   );
 
-  Widget _composerPanel(AgentInteractionState interaction) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: CheckDSurface(
-      level: CheckDSurfaceLevel.raised,
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (interaction.attachments.isNotEmpty) ...[
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (var i = 0; i < interaction.attachments.length; i++)
-                  InputChip(
-                    label: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 180),
-                      child: Text(
-                        interaction.attachments[i].name,
-                        overflow: TextOverflow.ellipsis,
+  Widget _composerPanel(
+    AgentInteractionState interaction, {
+    required bool showFeedback,
+  }) {
+    final hasSchoolTimetable = interaction.attachments.any(
+      (item) => item.kind == '教务课表',
+    );
+    final hasStructuredTimetable = interaction.attachments.any(
+      (item) =>
+          item.kind == '教务课表' && item.text.contains('星期\t节次\t周次\t课程名称\t教室\t教师'),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: CheckDSurface(
+        level: CheckDSurfaceLevel.raised,
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (interaction.attachments.isNotEmpty) ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (var i = 0; i < interaction.attachments.length; i++)
+                    InputChip(
+                      label: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 180),
+                        child: Text(
+                          interaction.attachments[i].name,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
+                      avatar: Icon(
+                        interaction.attachments[i].images.isEmpty
+                            ? Icons.description_outlined
+                            : Icons.image_outlined,
+                        size: 18,
+                      ),
+                      onPressed: () =>
+                          _previewAttachment(interaction.attachments[i]),
+                      onDeleted: interaction.busy
+                          ? null
+                          : () => ref
+                                .read(agentInteractionProvider.notifier)
+                                .removeAttachment(i),
+                      deleteButtonTooltipMessage: '移除附件',
                     ),
-                    avatar: Icon(
-                      interaction.attachments[i].images.isEmpty
-                          ? Icons.description_outlined
-                          : Icons.image_outlined,
-                      size: 18,
-                    ),
-                    onPressed: () =>
-                        _previewAttachment(interaction.attachments[i]),
-                    onDeleted: interaction.busy
-                        ? null
-                        : () => ref
-                              .read(agentInteractionProvider.notifier)
-                              .removeAttachment(i),
-                    deleteButtonTooltipMessage: '移除附件',
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
+            TextField(
+              key: const ValueKey('agent-composer'),
+              controller: _composer,
+              enabled: !interaction.busy,
+              minLines: 1,
+              maxLines: 4,
+              maxLength: 12000,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                labelText: '想安排、查询或修改什么？',
+                hintText: '例如：今晚临时有事，把未完成的学习往后调整',
+                counterText: '',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 4,
+              runSpacing: 2,
+              children: [
+                IconButton(
+                  tooltip: '添加附件',
+                  onPressed: interaction.busy || _readingAttachment
+                      ? null
+                      : _pickAttachments,
+                  icon: _readingAttachment
+                      ? const SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.attach_file_rounded),
+                ),
+                TextButton.icon(
+                  onPressed: interaction.busy ? null : _school,
+                  icon: const Icon(Icons.school_outlined, size: 18),
+                  label: const Text('智能导入课表'),
+                ),
+                TextButton.icon(
+                  onPressed: interaction.busy ? null : _busyPeriod,
+                  icon: const Icon(Icons.event_busy_outlined, size: 18),
+                  label: const Text('临时有事'),
+                ),
+                if (showFeedback)
+                  TextButton.icon(
+                    onPressed: interaction.busy ? null : _feedback,
+                    icon: const Icon(Icons.edit_note_rounded, size: 19),
+                    label: const Text('反馈进度'),
                   ),
+                if (hasSchoolTimetable && interaction.pending == null)
+                  FilledButton.icon(
+                    onPressed: interaction.busy || _readingAttachment
+                        ? null
+                        : _extractSchoolCourses,
+                    icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                    label: const Text('AI 提取课程'),
+                  ),
+                if (hasStructuredTimetable && interaction.pending == null)
+                  OutlinedButton.icon(
+                    key: const ValueKey('local-school-preview'),
+                    onPressed: interaction.busy || _readingAttachment
+                        ? null
+                        : _localSchoolPreview,
+                    icon: const Icon(Icons.fact_check_outlined, size: 18),
+                    label: const Text('本地生成课表预览'),
+                  ),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _composer,
+                  builder: (context, value, _) {
+                    if (hasSchoolTimetable && value.text.trim().isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    return FilledButton.icon(
+                      key: const ValueKey('agent-send'),
+                      onPressed: interaction.busy || _readingAttachment
+                          ? null
+                          : _send,
+                      icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                      label: Text(hasSchoolTimetable ? '发送补充信息' : '发送'),
+                    );
+                  },
+                ),
               ],
             ),
-            const SizedBox(height: 8),
+            if (interaction.attachments.isNotEmpty)
+              Text(
+                '附件先在本机解析，发送才上传；点附件查看提取内容、页数与截断说明。',
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
           ],
-          TextField(
-            key: const ValueKey('agent-composer'),
-            controller: _composer,
-            enabled: !interaction.busy,
-            minLines: 1,
-            maxLines: 4,
-            maxLength: 12000,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(
-              labelText: '想安排、查询或修改什么？',
-              hintText: '例如：今晚临时有事，把未完成的学习往后调整',
-              counterText: '',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 4,
-            runSpacing: 2,
-            children: [
-              IconButton(
-                tooltip: '添加附件',
-                onPressed: interaction.busy || _readingAttachment
-                    ? null
-                    : _pickAttachments,
-                icon: _readingAttachment
-                    ? const SizedBox.square(
-                        dimension: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.attach_file_rounded),
-              ),
-              IconButton(
-                tooltip: '导入教务网页',
-                onPressed: interaction.busy ? null : _school,
-                icon: const Icon(Icons.language_rounded),
-              ),
-              TextButton.icon(
-                onPressed: interaction.busy ? null : _busyPeriod,
-                icon: const Icon(Icons.event_busy_outlined, size: 18),
-                label: const Text('临时有事'),
-              ),
-              TextButton.icon(
-                onPressed: interaction.busy ? null : _feedback,
-                icon: const Icon(Icons.edit_note_rounded, size: 19),
-                label: const Text('反馈进度'),
-              ),
-              FilledButton.icon(
-                key: const ValueKey('agent-send'),
-                onPressed: interaction.busy || _readingAttachment
-                    ? null
-                    : _send,
-                icon: const Icon(Icons.arrow_upward_rounded, size: 18),
-                label: const Text('发送'),
-              ),
-            ],
-          ),
-          if (interaction.attachments.isNotEmpty)
-            Text(
-              '附件先在本机解析，发送才上传；点附件查看提取内容、页数与截断说明。',
-              style: TextStyle(fontSize: 12, color: AppColors.muted),
-            ),
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _proposal(AgentProposal proposal, AgentInteractionState interaction) =>
       CheckDSurface(
@@ -704,17 +806,24 @@ class _AgentPageState extends ConsumerState<AgentPage> {
               style: TextStyle(height: 1.5),
             ),
             const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: _feedback,
-              icon: const Icon(Icons.edit_note_rounded),
-              label: const Text('记录一次真实反馈'),
-            ),
-            TextButton(
-              onPressed: () {
-                setState(() => _view = 0);
-                _composer.text = '请根据本周真实计时、打卡和我的反馈做一次周复盘。缺数据标记未反馈，给出下周最多三个重点。';
-              },
-              child: const Text('开始本周复盘'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _feedback,
+                  icon: const Icon(Icons.edit_note_rounded),
+                  label: const Text('记录一次真实反馈'),
+                ),
+                TextButton(
+                  onPressed: () {
+                    setState(() => _view = 0);
+                    _composer.text =
+                        '请根据本周真实计时、打卡和我的反馈做一次周复盘。缺数据标记未反馈，给出下周最多三个重点。';
+                  },
+                  child: const Text('开始本周复盘'),
+                ),
+              ],
             ),
           ],
         ),
@@ -807,21 +916,22 @@ class _AgentPageState extends ConsumerState<AgentPage> {
 
   Future<void> _send() async {
     final original = _composer.text;
-    if (await ref.read(agentInteractionProvider.notifier).send(original)) {
-      if (!mounted) return;
-      if (_composer.text == original) _composer.clear();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _scroll.hasClients) {
-          _scroll.animateTo(
-            _scroll.position.maxScrollExtent,
-            duration: MediaQuery.of(context).disableAnimations
-                ? Duration.zero
-                : const Duration(milliseconds: 200),
-            curve: Curves.easeOut,
-          );
-        }
-      });
-    }
+    final sent = await ref
+        .read(agentInteractionProvider.notifier)
+        .send(original);
+    if (!mounted) return;
+    if (sent && _composer.text == original) _composer.clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) {
+        _scroll.animateTo(
+          _scroll.position.maxScrollExtent,
+          duration: MediaQuery.of(context).disableAnimations
+              ? Duration.zero
+              : const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+      }
+    });
   }
 
   Future<void> _pickAttachments() async {
@@ -854,14 +964,151 @@ class _AgentPageState extends ConsumerState<AgentPage> {
   }
 
   Future<void> _school() async {
-    final owner = ref.read(agentOwnerProvider);
-    final attachment = await Navigator.of(context).push<AgentAttachment>(
-      checkDPageRoute<AgentAttachment>(builder: (_) => const AgentSchoolPage()),
-    );
-    if (attachment != null && _stillOwner(owner)) {
-      ref.read(agentInteractionProvider.notifier).addAttachments([attachment]);
-    }
+    await _stageSchoolTimetable(context, ref);
   }
+
+  Future<void> _extractSchoolCourses() async {
+    await ref
+        .read(agentInteractionProvider.notifier)
+        .send(_schoolCourseImportRequest);
+  }
+
+  Future<void> _localSchoolPreview() async {
+    final owner = ref.read(agentOwnerProvider);
+    final candidates = ref
+        .read(agentInteractionProvider)
+        .attachments
+        .where(
+          (item) =>
+              item.kind == '教务课表' &&
+              item.text.contains('星期\t节次\t周次\t课程名称\t教室\t教师'),
+        )
+        .toList();
+    if (candidates.isEmpty) return;
+    final firstMonday = TextEditingController();
+    final weekCount = TextEditingController();
+    var selected = 0;
+    String? error;
+    final operations = await _showSettledDialog<List<AgentOperation>>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('确认学期后预览课表'),
+          content: SingleChildScrollView(
+            child: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('请核对学校的学期安排，输入第一周周一的日期和学期总周数。课表只在本机生成预览，确认前不会写入。'),
+                  if (candidates.length > 1)
+                    DropdownButtonFormField<int>(
+                      initialValue: selected,
+                      decoration: const InputDecoration(labelText: '选择课表'),
+                      items: [
+                        for (var i = 0; i < candidates.length; i++)
+                          DropdownMenuItem(
+                            value: i,
+                            child: Text(candidates[i].name),
+                          ),
+                      ],
+                      onChanged: (value) => update(() => selected = value ?? 0),
+                    ),
+                  TextField(
+                    key: const ValueKey('school-first-monday'),
+                    controller: firstMonday,
+                    keyboardType: TextInputType.datetime,
+                    decoration: const InputDecoration(
+                      labelText: '第一周周一日期',
+                      hintText: '例如 2026-08-31',
+                    ),
+                  ),
+                  TextField(
+                    key: const ValueKey('school-week-count'),
+                    controller: weekCount,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: '学期总周数',
+                      hintText: '例如 18',
+                    ),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: 8),
+                    Text(error!, style: TextStyle(color: AppColors.red)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const ValueKey('school-preview-confirm-dates'),
+              onPressed: () {
+                final raw = firstMonday.text.trim();
+                final match = RegExp(
+                  r'^(\d{4})-(\d{2})-(\d{2})$',
+                ).firstMatch(raw);
+                final date = match == null ? null : DateTime.tryParse(raw);
+                final weeks = int.tryParse(weekCount.text.trim());
+                if (date == null ||
+                    DateFormat('yyyy-MM-dd').format(date) != raw ||
+                    date.weekday != DateTime.monday) {
+                  update(() => error = '请输入有效的第一周周一日期，格式为 YYYY-MM-DD。');
+                  return;
+                }
+                if (weeks == null || weeks < 1 || weeks > 60) {
+                  update(() => error = '请输入 1 至 60 之间的学期总周数。');
+                  return;
+                }
+                try {
+                  final result = buildSchoolTimetableOperations(
+                    attachment: candidates[selected],
+                    firstWeekMonday: date,
+                    totalWeeks: weeks,
+                  );
+                  Navigator.of(dialogContext).pop(result);
+                } on AgentException catch (failure) {
+                  update(() => error = failure.message);
+                } on Object {
+                  update(() => error = '课表未能完整识别，请核对内容后重试。');
+                }
+              },
+              child: const Text('生成预览'),
+            ),
+          ],
+        ),
+      ),
+    );
+    firstMonday.dispose();
+    weekCount.dispose();
+    if (operations == null || !_stillOwner(owner)) return;
+    await _preview(operations, '本地识别完成，请逐项核对课程、周次、时间和学期后再确认写入。');
+  }
+
+  Future<void> _showWorkBuddyGuide() => _showSettledDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('在 WorkBuddy 使用 CheckD'),
+      content: const SingleChildScrollView(
+        child: Text(
+          '在 WorkBuddy 打开团队共享的 CheckD 专属专家。\n\n'
+          '进入「专家 · 技能 · 连接器」中的「连接器」，启用团队提供的 CheckD 连接器，并按提示授权。\n\n'
+          '找不到专家或连接器时，可以向团队获取分享链接和访问权限。',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('知道了'),
+        ),
+      ],
+    ),
+  );
 
   Future<void> _previewAttachment(AgentAttachment attachment) =>
       _showSettledDialog<void>(
@@ -995,7 +1242,10 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                       maxLines: 3,
                     ),
                     SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 4,
+                      ),
                       title: const Text('开启智能体学习提醒与进度核对'),
                       subtitle: const Text(
                         '开始后5分钟内提醒；最后一段结束10分钟后核对；周日20:30–21:00复盘。原有手工提醒仍在事项详情管理。',
@@ -1006,7 +1256,10 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                           : (value) => update(() => reminders = value),
                     ),
                     SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 4,
+                      ),
                       title: const Text('自动应用非课程修改'),
                       subtitle: const Text(
                         '默认关闭。开启后，无待澄清问题的非课程提案会直接写入，可撤销最近20次。含课程的整批修改始终先预览。',

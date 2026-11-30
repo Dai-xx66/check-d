@@ -387,6 +387,17 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('CheckD 智能体'), findsOneWidget);
         expect(find.text('先说说，你想完成什么？'), findsOneWidget);
+        await tester.tap(find.text('在 WorkBuddy 使用 CheckD'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('CheckD 专属专家'), findsOneWidget);
+        await tester.tap(find.text('知道了'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('智能导入课表'));
+        await tester.pumpAndSettle();
+        expect(find.text('导入教务课表'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(gateway.calls, 0);
         expect(tester.takeException(), isNull);
 
         await tester.enterText(
@@ -410,6 +421,366 @@ void main() {
       },
     );
   }
+
+  testWidgets('school import verifies semester dates and asks before writing', (
+    tester,
+  ) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final repository = _FakeRepository(database);
+    final gateway = _FakeGateway()
+      ..operations = const [
+        AgentOperation(
+          action: 'create_course',
+          data: {
+            'name': '高等数学',
+            'semester': '2026-2027学年第一学期',
+            'semesterStartsOn': '2026-09-07',
+            'semesterEndsOn': '2027-01-08',
+          },
+        ),
+      ];
+    addTearDown(() async {
+      await repository.close();
+      await database.close();
+    });
+    await tester.pumpWidget(_host(repository, gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('智能导入课表'));
+    await tester.pumpAndSettle();
+    final preview = find.byKey(const ValueKey('school-preview'));
+    await tester.ensureVisible(preview);
+    await tester.enterText(preview, '2026-2027学年第一学期\n周一 高等数学');
+    await tester.pumpAndSettle();
+    final attach = find.text('添加到本次对话');
+    await tester.ensureVisible(attach);
+    await tester.tap(attach);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, 0);
+    await tester.tap(find.text('AI 提取课程'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请补充学年'), findsOneWidget);
+    expect(find.byKey(const ValueKey('agent-confirm')), findsNothing);
+    expect(repository.applies, 0);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('agent-composer')),
+      '第一周从 2026 年 9 月 7 日开始，学期结束日期为 2027/1/8。',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('agent-send')));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(AgentPage)),
+    );
+    final operation = container
+        .read(agentInteractionProvider)
+        .pending!
+        .operations
+        .single;
+    expect(operation.data['verifiedSchoolSemester'], isTrue);
+    expect(operation.data['schoolCourseImport'], isTrue);
+    expect(repository.applies, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('structured school timetable makes a local preview at $width', (
+      tester,
+    ) async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final repository = _FakeRepository(database);
+      final gateway = _FakeGateway();
+      addTearDown(() async {
+        await repository.close();
+        await database.close();
+      });
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(_host(repository, gateway));
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AgentPage)),
+      );
+      container.read(agentInteractionProvider.notifier).addAttachments([
+        const AgentAttachment(
+          name: '学校课表',
+          kind: '教务课表',
+          text:
+              '学年：2026-2027学年第1学期\n'
+              '节次时间：1节 08:10-08:55；2节 09:05-09:50\n'
+              '星期\t节次\t周次\t课程名称\t教室\t教师\n'
+              '1\t1-2\t1-9周,14-16周\t高等数学\tA101\t老师',
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      final button = find.byKey(const ValueKey('local-school-preview'));
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('school-first-monday')),
+        '2026-09-01',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('school-week-count')),
+        '18',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('school-preview-confirm-dates')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('第一周周一日期'), findsWidgets);
+      expect(container.read(agentInteractionProvider).pending, isNull);
+      expect(repository.applies, 0);
+      await tester.enterText(
+        find.byKey(const ValueKey('school-first-monday')),
+        '2026-08-31',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('school-preview-confirm-dates')),
+      );
+      await tester.pumpAndSettle();
+      final pending = container.read(agentInteractionProvider).pending;
+      expect(pending, isNotNull);
+      expect(pending!.operations.single.action, 'create_course');
+      expect(pending.operations.single.data['name'], '高等数学');
+      expect(pending.operations.single.data['semesterStartsOn'], '2026-08-31');
+      expect(pending.operations.single.data['semesterEndsOn'], '2027-01-03');
+      expect(gateway.calls, 0);
+      expect(repository.applies, 0);
+      expect(
+        container.read(agentInteractionProvider).attachments,
+        hasLength(1),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets(
+    'structured timetable confirmed in chat creates local preview only',
+    (tester) async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final repository = _FakeRepository(database);
+      repository.workspace = const AgentWorkspace(profile: {'autoApply': true});
+      final gateway = _FakeGateway()..operations = const [];
+      addTearDown(() async {
+        await repository.close();
+        await database.close();
+      });
+      await tester.pumpWidget(_host(repository, gateway));
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AgentPage)),
+      );
+      final controller = container.read(agentInteractionProvider.notifier);
+      controller.addAttachments(const [
+        AgentAttachment(
+          name: '课表',
+          kind: '教务课表',
+          text:
+              '学年：2026-2027学年第1学期\n'
+              '节次时间：1节 08:10-08:55；2节 09:05-09:50\n'
+              '星期\t节次\t周次\t课程名称\t教室\t教师\n'
+              '1\t1-2\t1-9周,14-16周\t高等数学\tA101\t老师',
+        ),
+      ]);
+      await controller.send('2026年8月31日开始');
+      await tester.pumpAndSettle();
+      final callsBefore = gateway.calls;
+      expect(await controller.send('共十八周没错'), isTrue);
+      await tester.pumpAndSettle();
+      final pending = container.read(agentInteractionProvider).pending!;
+      expect(gateway.calls, callsBefore);
+      expect(repository.applies, 0);
+      expect(pending.operations.single.data['semesterStartsOn'], '2026-08-31');
+      expect(pending.operations.single.data['semesterEndsOn'], '2027-01-03');
+      expect(
+        (pending.operations.single.data['rules'] as List).single['weekNumbers'],
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15, 16],
+      );
+      expect(
+        container.read(agentInteractionProvider).attachments,
+        hasLength(1),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'invalid structured timetable does not fall back to model or write',
+    (tester) async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final repository = _FakeRepository(database);
+      final gateway = _FakeGateway()..operations = const [];
+      addTearDown(() async {
+        await repository.close();
+        await database.close();
+      });
+      await tester.pumpWidget(_host(repository, gateway));
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AgentPage)),
+      );
+      final controller = container.read(agentInteractionProvider.notifier);
+      controller.addAttachments(const [
+        AgentAttachment(
+          name: '课表',
+          kind: '教务课表',
+          text:
+              '学年：2026-2027学年第1学期\n'
+              '节次时间：1节 08:10-08:55\n'
+              '星期\t节次\t周次\t课程名称\t教室\t教师\n'
+              '1\t1\t\t数学\tA101\t老师',
+        ),
+      ]);
+      await controller.send('2026年8月31日开始');
+      final before = gateway.calls;
+      expect(await controller.send('共十八周没错'), isFalse);
+      expect(gateway.calls, before);
+      expect(container.read(agentInteractionProvider).pending, isNull);
+      expect(container.read(agentInteractionProvider).error, contains('周次'));
+      expect(
+        container.read(agentInteractionProvider).attachments,
+        hasLength(1),
+      );
+      expect(repository.applies, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('multiple timetables or ordinary questions do not auto import', (
+    tester,
+  ) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final repository = _FakeRepository(database);
+    final gateway = _FakeGateway()..operations = const [];
+    addTearDown(() async {
+      await repository.close();
+      await database.close();
+    });
+    await tester.pumpWidget(_host(repository, gateway));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(AgentPage)),
+    );
+    final controller = container.read(agentInteractionProvider.notifier);
+    const timetable = AgentAttachment(
+      name: '课表',
+      kind: '教务课表',
+      text:
+          '学年：2026-2027学年第1学期\n'
+          '节次时间：1节 08:10-08:55\n'
+          '星期\t节次\t周次\t课程名称\t教室\t教师\n'
+          '1\t1\t1-18周\t数学\tA101\t老师',
+    );
+    controller.addAttachments(const [timetable, timetable]);
+    await controller.send('2026年8月31日开始');
+    final before = gateway.calls;
+    await controller.send('共十八周没错');
+    expect(gateway.calls, before + 1);
+    expect(container.read(agentInteractionProvider).pending, isNull);
+    expect(repository.applies, 0);
+    controller.removeAttachment(1);
+    await controller.send('2026年8月31日开始');
+    final beforeQuestion = gateway.calls;
+    await controller.send('现在是第几周？');
+    expect(gateway.calls, beforeQuestion + 1);
+    expect(container.read(agentInteractionProvider).pending, isNull);
+    expect(repository.applies, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('school semester confirmation spans user turns without writing', (
+    tester,
+  ) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final repository = _FakeRepository(database);
+    final gateway = _FakeGateway()
+      ..operations = const [
+        AgentOperation(
+          action: 'create_course',
+          data: {
+            'name': '高等数学',
+            'semester': '2026-2027学年第一学期',
+            'semesterStartsOn': '2026-08-31',
+            'semesterEndsOn': '2027-01-03',
+          },
+        ),
+      ];
+    addTearDown(() async {
+      await repository.close();
+      await database.close();
+    });
+    await tester.pumpWidget(_host(repository, gateway));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(AgentPage)),
+    );
+    final controller = container.read(agentInteractionProvider.notifier);
+    controller.addAttachments(const [
+      AgentAttachment(name: '课表', kind: '教务课表', text: '周一 高等数学'),
+    ]);
+    await tester.pump();
+    await controller.send('2026年8月31日开始');
+    await tester.pumpAndSettle();
+    expect(container.read(agentInteractionProvider).pending, isNull);
+    await controller.send('共十八周没错');
+    await tester.pumpAndSettle();
+    final operation = container
+        .read(agentInteractionProvider)
+        .pending!
+        .operations
+        .single;
+    expect(operation.data['verifiedSchoolSemester'], isTrue);
+    expect(repository.applies, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('replacing timetable does not reuse prior user confirmation', (
+    tester,
+  ) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final repository = _FakeRepository(database);
+    final gateway = _FakeGateway()
+      ..operations = const [
+        AgentOperation(
+          action: 'create_course',
+          data: {
+            'name': '高等数学',
+            'semester': '2026-2027学年第一学期',
+            'semesterStartsOn': '2026-08-31',
+            'semesterEndsOn': '2027-01-03',
+          },
+        ),
+      ];
+    addTearDown(() async {
+      await repository.close();
+      await database.close();
+    });
+    await tester.pumpWidget(_host(repository, gateway));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(AgentPage)),
+    );
+    final controller = container.read(agentInteractionProvider.notifier);
+    controller.addAttachments(const [
+      AgentAttachment(name: '旧课表', kind: '教务课表', text: '周一 数学'),
+    ]);
+    await controller.send('2026年8月31日开始');
+    await tester.pumpAndSettle();
+    controller.removeAttachment(0);
+    controller.addAttachments(const [
+      AgentAttachment(name: '新课表', kind: '教务课表', text: '周一 数学'),
+    ]);
+    await controller.send('共十八周没错');
+    await tester.pumpAndSettle();
+    expect(container.read(agentInteractionProvider).pending, isNull);
+    expect(repository.applies, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('failed request retains composer and locally added attachment', (
     tester,
@@ -447,6 +818,13 @@ void main() {
     );
     expect(repository.applies, 0);
     expect(find.text('服务暂时不可用，请重试。'), findsOneWidget);
+    expect(
+      find.ancestor(
+        of: find.text('服务暂时不可用，请重试。'),
+        matching: find.byType(SelectableText),
+      ),
+      findsOneWidget,
+    );
     gateway.fail = false;
     await tester.tap(find.byKey(const ValueKey('agent-send')));
     await tester.pumpAndSettle();

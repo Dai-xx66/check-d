@@ -283,6 +283,7 @@ class AgentRepository {
     'one_time_reminder_records': ['task_id'],
     'course_records': ['id'],
     'course_schedule_rule_records': ['id'],
+    'semester_records': ['id'],
     'daily_item_override_records': ['id'],
     'reminder_rule_records': ['id'],
     'alarm_rule_records': ['id'],
@@ -690,9 +691,265 @@ class AgentRepository {
     return AgentScheduleEngine.prepare(
       context: context,
       workspace: await loadWorkspace(),
-      proposal: proposal,
+      proposal: await _schoolImportSemester(proposal),
       now: _clock(),
     );
+  }
+
+  bool _hasSchoolSemester(AgentOperation operation) =>
+      operation.action == 'create_course' &&
+      (operation.data['schoolCourseImport'] == true ||
+          operation.data['verifiedSchoolSemester'] == true);
+
+  Future<AgentProposal> _schoolImportSemester(
+    AgentProposal proposal, {
+    bool write = false,
+  }) async {
+    final imports = proposal.operations.where(_hasSchoolSemester).toList();
+    if (imports.isEmpty) return proposal;
+
+    final verified = <Map<String, Object?>>[];
+    final ids = <String>{};
+    for (final operation in imports) {
+      final data = operation.data;
+      final id = data['semesterId'];
+      if (id is String && id.trim().isNotEmpty) ids.add(id);
+      if (data['verifiedSchoolSemester'] == true) {
+        verified.add(data);
+      } else if (id is! String || id.trim().isEmpty) {
+        throw const AgentException('请先确认课表所属的学期。');
+      }
+    }
+    if (ids.length > 1) {
+      throw const AgentException('课表中出现不同的学期，请确认目标学期后分批导入。');
+    }
+
+    final semesters = await _semesters.watchSemesters().first;
+    final selected = semesters
+        .where((item) => ids.contains(item.id))
+        .firstOrNull;
+    if (ids.isNotEmpty && selected == null) {
+      throw const AgentException('找不到当前账号的目标学期，请重新提取。', code: 'not_owned');
+    }
+    final first = verified.firstOrNull;
+    final name = first == null ? selected!.name : _string(first, 'semester');
+    final start = dateOnly(
+      first == null
+          ? selected!.firstWeekStartDate
+          : _date(first['semesterStartsOn']),
+    );
+    final end = dateOnly(
+      first == null ? selected!.endsOn : _date(first['semesterEndsOn']),
+    );
+    final startKey = localDateKey(start);
+    final endKey = localDateKey(end);
+    final span = DateTime.utc(
+      end.year,
+      end.month,
+      end.day,
+    ).difference(DateTime.utc(start.year, start.month, start.day)).inDays;
+    final weeks = span ~/ DateTime.daysPerWeek + 1;
+    if (span < 0 || weeks > 60) {
+      throw const AgentException('学期日期范围无效，请核对第一周起始日和结束日期。');
+    }
+
+    final key = _semesterNameKey(name);
+    for (final data in verified) {
+      if (_semesterNameKey(_string(data, 'semester')) != key ||
+          localDateKey(_date(data['semesterStartsOn'])) != startKey ||
+          localDateKey(_date(data['semesterEndsOn'])) != endKey) {
+        throw const AgentException('课表中出现不同的学期，请确认目标学期后分批导入。');
+      }
+    }
+
+    bool matchesDates(SemesterDetails semester) =>
+        localDateKey(semester.firstWeekStartDate) == startKey &&
+        semester.totalWeeks == weeks;
+    final matches = semesters
+        .where((semester) => _semesterNameKey(semester.name) == key)
+        .toList();
+    final exact = matches.where(matchesDates).toList();
+    final existing = selected ?? exact.firstOrNull;
+    if ((selected == null && exact.length > 1) ||
+        (existing == null && matches.isNotEmpty) ||
+        (selected != null &&
+            (_semesterNameKey(selected.name) != key ||
+                !matchesDates(selected)))) {
+      throw const AgentException('已有学期和识别日期不一致，请核对后再导入。');
+    }
+    // Rechecking inside applyProposal's transaction is essential: each new
+    // preview has a new proposal id, and its bounded calendar context may not
+    // include the semester (or any confirmed dates at all).
+    await _rejectDuplicateSchoolRules(
+      imports,
+      existing,
+      name,
+      start,
+      end,
+      weeks,
+    );
+    final today = dateOnly(_clock());
+    final setCurrent =
+        !today.isBefore(start) &&
+        !today.isAfter(end) &&
+        !semesters.any((semester) => semester.isCurrent);
+    final resolvedName = existing?.name ?? name;
+    var id = existing?.id;
+    if (write && (existing == null || setCurrent)) {
+      _assertOwner();
+      id = await _semesters.saveSemester(
+        SemesterDraft(
+          name: resolvedName,
+          firstWeekStartDate: start,
+          totalWeeks: weeks,
+          scheduleTemplateId: existing?.scheduleTemplateId,
+          isCurrent: setCurrent,
+        ),
+        semesterId: id,
+      );
+    }
+    final action = existing == null ? '新增' : '使用已有';
+    final current = setCurrent ? '并设为当前学期' : '';
+    return AgentProposal(
+      id: proposal.id,
+      reply: proposal.reply,
+      contextRevision: proposal.contextRevision,
+      operations: [
+        for (final operation in proposal.operations)
+          if (_hasSchoolSemester(operation))
+            AgentOperation(
+              action: operation.action,
+              entityId: operation.entityId,
+              data: {
+                ...operation.data,
+                if (id != null) 'semesterId': id,
+                'semester': resolvedName,
+                'semesterStartsOn': startKey,
+                'semesterEndsOn': endKey,
+                'rules': _boundImportedCourseRules(
+                  operation.data['rules'],
+                  end,
+                  span,
+                ),
+              },
+            )
+          else
+            operation,
+      ],
+      questions: proposal.questions,
+      warnings: [
+        ...proposal.warnings,
+        '确认后将$action学期「$resolvedName」（$startKey 至 $endKey）$current。',
+      ],
+    );
+  }
+
+  Future<void> _rejectDuplicateSchoolRules(
+    List<AgentOperation> imports,
+    SemesterDetails? semester,
+    String semesterName,
+    DateTime start,
+    DateTime end,
+    int totalWeeks,
+  ) async {
+    final courses = await _courses.loadCourses(); // scoped to this user
+    String clean(Object? value) => value is String ? value.trim() : '';
+    bool sameDay(DateTime? value, DateTime target) =>
+        value != null && localDateKey(value) == localDateKey(target);
+    bool sameSemester(CourseDetails course) {
+      if (course.semesterId != null) {
+        return semester != null && course.semesterId == semester.id;
+      }
+      return course.semester != null &&
+          _semesterNameKey(course.semester!) ==
+              _semesterNameKey(semesterName) &&
+          sameDay(course.semesterStartsOn, start) &&
+          sameDay(course.semesterEndsOn, end);
+    }
+
+    for (final operation in imports) {
+      final data = operation.data;
+      // The deterministic school importer emits custom week sets; avoid
+      // speculating about differently shaped model-generated rules here.
+      if (data['schoolCourseImport'] != true || data['rules'] is! List) {
+        continue;
+      }
+      for (final value in data['rules'] as List) {
+        if (value is! Map || value['weekRuleType'] != 'custom') continue;
+        final rule = Map<String, Object?>.from(value);
+        final rawWeeks = rule['weekNumbers'];
+        if (rawWeeks is! List || rawWeeks.any((week) => week is! int)) continue;
+        final weeks = rawWeeks.cast<int>().toSet();
+        for (final course in courses) {
+          if (!sameSemester(course) ||
+              clean(course.name) != clean(data['name']) ||
+              clean(course.teacher) != clean(data['teacher']) ||
+              clean(course.classroom) != clean(data['classroom'])) {
+            continue;
+          }
+          for (final prior in course.rules) {
+            if (prior.weekday != rule['weekday'] ||
+                prior.startsAtMinute != rule['startsAtMinute'] ||
+                prior.endsAtMinute != rule['endsAtMinute'] ||
+                (prior.classroomOverride != null &&
+                    clean(prior.classroomOverride) !=
+                        clean(data['classroom']))) {
+              continue;
+            }
+            final overlapsExistingWeeks = weeks.any(
+              (week) =>
+                  week >= 1 && week <= totalWeeks && prior.isDueInWeek(week),
+            );
+            if (overlapsExistingWeeks) {
+              throw AgentException(
+                '“${course.name}”的同一学期和时间已有相同上课周次，本次未导入任何课程。请先在课程管理中核对，避免重复。',
+                code: 'duplicate_school_course',
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  static String _semesterNameKey(String value) {
+    final compact = value.replaceAll(RegExp(r'\s+'), '');
+    final academic = RegExp(
+      r'^(\d{4})[-－—–−/至](\d{4})(?:学年)?(?:[-－—–−/]?(?:第)?)([一二12])(?:学期)?$',
+    ).firstMatch(compact);
+    if (academic == null) return compact;
+    final term = const {'一': '1', '二': '2'}[academic[3]] ?? academic[3];
+    return '${academic[1]}-${academic[2]}-$term';
+  }
+
+  static List<Map<String, Object?>> _boundImportedCourseRules(
+    Object? value,
+    DateTime end,
+    int span,
+  ) {
+    if (value is! List || value.isEmpty) {
+      throw const AgentException('课表没有可确认的上课时间，请补全后再导入。');
+    }
+    return value.map((item) {
+      if (item is! Map) throw const AgentException('课表的上课规则无效。');
+      final rule = Map<String, Object?>.from(item);
+      final weekday = _int(rule, 'weekday');
+      if (weekday < 1 || weekday > DateTime.daysPerWeek) {
+        throw const AgentException('课表的星期无效，请核对后再导入。');
+      }
+      final lastDay = span - (end.weekday - weekday) % DateTime.daysPerWeek;
+      final lastWeek = lastDay < 0 ? 0 : lastDay ~/ DateTime.daysPerWeek + 1;
+      if ((rule['startWeek'] as int? ?? 1) > lastWeek ||
+          _ints(
+            rule['weekNumbers'] ?? const [],
+          ).any((week) => week > lastWeek)) {
+        throw const AgentException('课表周次超出学期日期，请核对后再导入。');
+      }
+      if ((rule['endWeek'] as int? ?? lastWeek + 1) > lastWeek) {
+        rule['endWeek'] = lastWeek;
+      }
+      return rule;
+    }).toList();
   }
 
   Future<AgentApplyResult> applyProposal(AgentProposal proposal) =>
@@ -727,7 +984,8 @@ class AgentRepository {
         var workspace = await loadWorkspace();
         final workspaceBefore = _planningWorkspace(workspace);
         final aliases = <String, String>{};
-        for (final operation in prepared.operations) {
+        final ready = await _schoolImportSemester(prepared, write: true);
+        for (final operation in ready.operations) {
           _assertOwner();
           _rejectFacts(operation.data);
           workspace = await _execute(operation, workspace, aliases);
@@ -1747,6 +2005,18 @@ class AgentRepository {
         await _tasks.archiveTask(id!);
       case 'course_records':
         await _courses.archiveCourse(id!);
+      case 'semester_records':
+        final courses = await _rows('course_records');
+        if (courses.any(
+          (course) =>
+              course['semester_id'] == id && course['deleted_at'] == null,
+        )) {
+          throw const AgentException(
+            '此学期已有其他课程，无法撤销导入。',
+            code: 'undo_conflict',
+          );
+        }
+        await _softArchive(table, id!);
       case 'plan_records':
         await _plans.archive(id!);
       case 'tag_records':
@@ -1790,6 +2060,7 @@ class AgentRepository {
     _database.oneTimeReminderRecords,
     _database.courseRecords,
     _database.courseScheduleRuleRecords,
+    _database.semesterRecords,
     _database.dailyItemOverrideRecords,
     _database.reminderRuleRecords,
     _database.alarmRuleRecords,
@@ -1805,6 +2076,7 @@ class AgentRepository {
         'task_schedule_records' ||
         'one_time_reminder_records' => ('tasks', row['task_id'] as String),
         'course_records' => ('courses', row['id'] as String),
+        'semester_records' => ('semesters', row['id'] as String),
         'course_schedule_rule_records' => (
           'course_schedule_rules',
           row['id'] as String,

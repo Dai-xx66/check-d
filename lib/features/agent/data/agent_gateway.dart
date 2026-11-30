@@ -67,10 +67,14 @@ AgentException _safeError(Object? data, int status) {
     'model_timeout' => '模型响应超时，请保留输入后重试。',
     'origin_not_allowed' => '当前网页来源尚未被云端允许，请联系管理员。',
     'vision_unavailable' => '当前模型不支持图片，请先提取正文。',
-    'truncated_proposal' => '模型回复被截断，未修改数据。请缩小计划范围后重试。',
+    'truncated_proposal' =>
+      '模型生成的方案过长，回复不完整，本次没有写入课程或计划。如果页面显示“本地生成课表预览”，可用它核对整学期课表；其他内容可分批重试，确认前请核对以避免重复导入。',
+    'model_reply_too_large' => '模型回复过大，未生成方案，本次没有写入课程或计划。请缩小范围后重试。',
     'invalid_proposal' ||
-    'protected_field' ||
-    'unsupported_operation' => '模型提案未通过校验，未修改数据，请重试。',
+    'invalid_model_reply' ||
+    'empty_model_reply' => '模型回复格式不完整或无法识别，未生成方案，本次没有写入课程或计划。请重试。',
+    'protected_field' => '模型提案包含不允许修改的字段，已拒绝，本次没有写入课程或计划。请调整要求后重试。',
+    'unsupported_operation' => '模型提案包含暂不支持的操作，已拒绝，本次没有写入课程或计划。请调整要求后重试。',
     _ => status == 401 ? '登录状态已失效，请重新登录。' : '智能体服务暂不可用，请保留输入后重试。',
   };
   return AgentException(message, code: code ?? 'http_$status');

@@ -149,6 +149,10 @@ abstract final class AppTheme {
       scaffoldBackgroundColor: skin.background,
       canvasColor: skin.background,
       disabledColor: skin.muted.withValues(alpha: .5),
+      hoverColor: skin.primaryStrong.withValues(alpha: .07),
+      focusColor: skin.primaryStrong.withValues(alpha: .12),
+      highlightColor: skin.primaryStrong.withValues(alpha: .10),
+      splashColor: skin.primaryStrong.withValues(alpha: .14),
       iconTheme: IconThemeData(color: skin.muted, size: 22),
       fontFamilyFallback: const [
         'PingFang SC',

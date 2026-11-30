@@ -9,6 +9,8 @@ import '../data/agent_repository.dart';
 import '../domain/agent_behavior.dart';
 import '../domain/agent_models.dart';
 import '../domain/agent_preferences.dart';
+import 'school_term_evidence.dart';
+import 'school_timetable_import.dart';
 
 final agentAuthEventsProvider = StreamProvider<String?>((ref) async* {
   final client = ref.watch(supabaseClientProvider);
@@ -162,10 +164,12 @@ final agentInteractionProvider =
 
 class AgentInteractionController extends Notifier<AgentInteractionState> {
   var _generation = 0;
+  final List<String> _schoolImportUserTurns = [];
   @override
   AgentInteractionState build() {
     ref.watch(agentOwnerProvider);
     _generation++;
+    _schoolImportUserTurns.clear();
     return const AgentInteractionState();
   }
 
@@ -182,12 +186,18 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
       state = state.copyWith(error: '每次最多 6 个附件、合计 12 张图片或 PDF 页面。');
       return;
     }
+    if (added.any((item) => item.kind == '教务课表')) {
+      _schoolImportUserTurns.clear();
+    }
     state = state.copyWith(attachments: next, clearError: true);
   }
 
   void removeAttachment(int index) {
     if (state.busy) return;
     final next = [...state.attachments]..removeAt(index);
+    if (state.attachments[index].kind == '教务课表') {
+      _schoolImportUserTurns.clear();
+    }
     state = state.copyWith(attachments: next);
   }
 
@@ -201,7 +211,13 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
     final owner = ref.read(agentOwnerProvider);
     final repository = ref.read(agentRepositoryProvider);
     final gateway = ref.read(agentGatewayProvider);
-    final attachments = [...state.attachments];
+    final schoolTimetables = state.attachments
+        .where((item) => item.kind == '教务课表')
+        .toList();
+    final attachments = schoolTimetables.isEmpty
+        ? [...state.attachments]
+        : schoolTimetables;
+    if (schoolTimetables.isNotEmpty) _schoolImportUserTurns.add(request);
     state = state.copyWith(
       busy: true,
       clearError: true,
@@ -221,13 +237,35 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
         ),
       );
       if (!_current(generation, owner)) return false;
-      final proposal = await gateway.propose(
-        request: request,
-        context: context,
-        history: workspace.messages,
-        attachments: attachments,
-      );
+      final localTerm =
+          schoolTimetables.length == 1 &&
+              schoolTimetables.single.text.contains('星期\t节次\t周次\t课程名称\t教室\t教师')
+          ? explicitSchoolTermFromTurns(_schoolImportUserTurns)
+          : null;
+      // A confirmed, structured timetable is deterministic data. Build a
+      // complete proposal locally rather than requesting a potentially
+      // truncated model response. It still goes through prepare and review.
+      final modelProposal = localTerm == null
+          ? await gateway.propose(
+              request: request,
+              context: context,
+              history: workspace.messages,
+              attachments: attachments,
+            )
+          : AgentProposal(
+              id: const Uuid().v4(),
+              reply: '已根据你确认的第一周日期和总周数生成本地课表预览，请核对后再确认写入。',
+              contextRevision: context.revision,
+              operations: buildSchoolTimetableOperations(
+                attachment: schoolTimetables.single,
+                firstWeekMonday: localTerm.firstWeekMonday,
+                totalWeeks: localTerm.totalWeeks,
+              ),
+            );
       if (!_current(generation, owner)) return false;
+      final proposal = localTerm == null
+          ? _checkSchoolImport(modelProposal, request, attachments)
+          : modelProposal;
       final prepared = proposal.hasChanges
           ? await repository.prepareProposal(proposal)
           : proposal;
@@ -281,6 +319,67 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
     }
   }
 
+  AgentProposal _checkSchoolImport(
+    AgentProposal proposal,
+    String request,
+    List<AgentAttachment> attachments,
+  ) {
+    final schoolAttachments = attachments.where((item) => item.kind == '教务课表');
+    final isSchoolImport = schoolAttachments.isNotEmpty;
+    final operations = <AgentOperation>[];
+    var needsTermDates = false;
+    var containsOtherChanges = false;
+    for (final operation in proposal.operations) {
+      final data = Map<String, Object?>.of(operation.data)
+        ..remove('verifiedSchoolSemester')
+        ..remove('schoolCourseImport');
+      if (isSchoolImport) {
+        if (operation.action != 'create_course') {
+          containsOtherChanges = true;
+        } else if (data['semesterId'] is! String ||
+            (data['semesterId'] as String).trim().isEmpty) {
+          final named = data['semester'];
+          if (named is String &&
+              named.trim().isNotEmpty &&
+              schoolTermDatesConfirmed(
+                startValue: data['semesterStartsOn'],
+                endValue: data['semesterEndsOn'],
+                request: request,
+                schoolAttachments: schoolAttachments.map((item) => item.text),
+                userTurns: _schoolImportUserTurns,
+              )) {
+            data['verifiedSchoolSemester'] = true;
+          } else {
+            needsTermDates = true;
+          }
+        }
+      }
+      if (isSchoolImport && operation.action == 'create_course') {
+        data['schoolCourseImport'] = true;
+      }
+      operations.add(
+        AgentOperation(
+          action: operation.action,
+          entityId: operation.entityId,
+          data: data,
+        ),
+      );
+    }
+    final needsReview = needsTermDates || containsOtherChanges;
+    return AgentProposal(
+      id: proposal.id,
+      contextRevision: proposal.contextRevision,
+      reply: needsReview ? '课表草稿还需要核对。' : proposal.reply,
+      operations: needsReview ? const [] : operations,
+      questions: [
+        ...proposal.questions,
+        if (needsTermDates) '请补充学年、学期名称、第一周起始日期和学期结束日期，或告诉我应使用哪个已设置的学期。',
+        if (containsOtherChanges) '重新提取时请只新增本次课表里的课程。现有课程可以在课程管理中另行调整。',
+      ],
+      warnings: proposal.warnings,
+    );
+  }
+
   Future<void> preview(List<AgentOperation> operations, String reply) async {
     if (state.busy) return;
     final generation = _generation;
@@ -324,9 +423,19 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
       state = state.copyWith(
         busy: false,
         clearPending: true,
-        attachments: const [],
+        attachments:
+            proposal.operations.any(
+              (operation) => operation.data['schoolCourseImport'] == true,
+            )
+            ? state.attachments.where((item) => item.kind != '教务课表').toList()
+            : const [],
         appliedSummary: result.summary,
       );
+      if (proposal.operations.any(
+        (operation) => operation.data['schoolCourseImport'] == true,
+      )) {
+        _schoolImportUserTurns.clear();
+      }
       return result;
     } on Object catch (error) {
       if (_current(generation, owner)) {

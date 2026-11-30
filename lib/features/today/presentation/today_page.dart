@@ -189,73 +189,73 @@ class _DesktopTodayWorkspaceState
   _TodayData get data => widget.data;
 
   @override
-  Widget build(BuildContext context) {
-    final rightPanel = _DesktopContextPanel(
-      data: data,
-      onDateSelected: widget.onDateSelected,
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final showSidePanel = constraints.maxWidth >= 980;
-        final railWidth = constraints.maxWidth >= 1240 ? 350.0 : 320.0;
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _DesktopWorkspaceHeader(
-                    data: data,
-                    onToday: () => widget.onDateSelected(DateTime.now()),
-                  ),
-                  const SizedBox(height: 12),
-                  const AgentEntryCard(),
-                  const SizedBox(height: 12),
-                  _DesktopAgenda(
-                    data: data,
-                    onDateSelected: widget.onDateSelected,
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 96,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(
-                          flex: 6,
-                          child: _DesktopTodaySummary(data: data),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          flex: 4,
-                          child: _ReviewSummary(date: data.date),
-                        ),
-                      ],
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final showSidePanel = constraints.maxWidth >= 980;
+      final contextWidth = showSidePanel
+          ? (constraints.maxWidth >= 1240 ? 350.0 : 320.0)
+          : 62.0;
+      final contextGap = showSidePanel ? 16.0 : 24.0;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _DesktopWorkspaceHeader(
+                      data: data,
+                      onToday: () => widget.onDateSelected(DateTime.now()),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            if (showSidePanel) ...[
-              const SizedBox(width: 16),
-              SizedBox(width: railWidth, child: rightPanel),
-            ],
-            if (!showSidePanel) ...[
-              const SizedBox(width: 24),
-              SizedBox(
-                width: 62,
-                child: _CollapsedContextButton(
-                  data: data,
-                  onDateSelected: widget.onDateSelected,
+                    const SizedBox(height: 12),
+                    const AgentEntryCard(),
+                    const SizedBox(height: 12),
+                    _DesktopAgenda(
+                      data: data,
+                      onDateSelected: widget.onDateSelected,
+                    ),
+                  ],
                 ),
               ),
+              SizedBox(width: contextGap),
+              SizedBox(
+                width: contextWidth,
+                child: showSidePanel
+                    ? _DesktopContextPanel(
+                        data: data,
+                        onDateSelected: widget.onDateSelected,
+                      )
+                    : _CollapsedContextButton(
+                        data: data,
+                        onDateSelected: widget.onDateSelected,
+                      ),
+              ),
             ],
-          ],
-        );
-      },
-    );
-  }
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 96,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(flex: 6, child: _DesktopTodaySummary(data: data)),
+                const SizedBox(width: 12),
+                Expanded(flex: 4, child: _ReviewSummary(date: data.date)),
+                SizedBox(width: contextGap),
+                SizedBox(
+                  width: contextWidth,
+                  child: showSidePanel ? const _DesktopMotivationCard() : null,
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    },
+  );
 }
 
 class _DesktopWorkspaceHeader extends ConsumerWidget {
@@ -1593,49 +1593,46 @@ class _DesktopContextPanel extends StatelessWidget {
   const _DesktopContextPanel({
     required this.data,
     required this.onDateSelected,
+    this.showMotivation = false,
   });
   final _TodayData data;
   final ValueChanged<DateTime> onDateSelected;
+  final bool showMotivation;
 
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       SizedBox(
-        height: 40,
-        child: Row(
-          children: [
-            Expanded(
-              child: CheckDPressable(
-                pressedScale: .985,
-                borderRadius: const BorderRadius.all(AppRadius.chip),
-                onTap: () => Navigator.of(context).push<void>(
-                  MaterialPageRoute(builder: (_) => const TaskListPage()),
-                ),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 13),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.all(AppRadius.chip),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.search_rounded,
-                        size: 17,
-                        color: AppColors.muted,
-                      ),
-                      SizedBox(width: 7),
-                      Text(
-                        '查看课程、事项...',
-                        style: TextStyle(color: AppColors.muted, fontSize: 11),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+        height: 48,
+        child: CheckDPressable(
+          pressedScale: .985,
+          borderRadius: const BorderRadius.all(AppRadius.chip),
+          onTap: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(builder: (_) => const TaskListPage()),
+          ),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              border: Border.all(color: AppColors.border),
+              borderRadius: const BorderRadius.all(AppRadius.chip),
             ),
-          ],
+            child: Row(
+              children: [
+                Icon(Icons.search_rounded, size: 20, color: AppColors.muted),
+                const SizedBox(width: 9),
+                Flexible(
+                  child: Text(
+                    '查看课程、事项...',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: AppColors.ink, fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
       const SizedBox(height: 10),
@@ -1647,8 +1644,10 @@ class _DesktopContextPanel extends StatelessWidget {
       _DesktopFocusCard(data: data),
       const SizedBox(height: 12),
       _DesktopUpcomingItems(data: data),
-      const SizedBox(height: 12),
-      const _DesktopMotivationCard(),
+      if (showMotivation) ...[
+        const SizedBox(height: 12),
+        const SizedBox(height: 132, child: _DesktopMotivationCard()),
+      ],
     ],
   );
 }
@@ -1660,19 +1659,14 @@ class _DesktopMotivationCard extends StatelessWidget {
   Widget build(BuildContext context) => CheckDSurface(
     level: CheckDSurfaceLevel.glassSoft,
     color: AppColors.surfaceSoft,
-    child: SizedBox(
-      height: 132,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 17, 16, 14),
-        child: Align(
-          alignment: Alignment.topLeft,
-          child: Text(
-            '专注当下，\n也照顾好自己的节奏。',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: AppColors.muted,
-              height: 1.55,
-            ),
-          ),
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: Text(
+        '专注当下，\n也照顾好自己的节奏。',
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+          color: AppColors.muted,
+          height: 1.55,
         ),
       ),
     ),
@@ -1700,6 +1694,7 @@ class _CollapsedContextButton extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
             child: _DesktopContextPanel(
               data: data,
+              showMotivation: true,
               onDateSelected: (date) {
                 Navigator.of(context).pop();
                 onDateSelected(date);

@@ -61,6 +61,18 @@ buildTypes {
 }
 }
 
+val pluginRegistrant = layout.projectDirectory.file(
+    "src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java",
+)
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst {
+        check(pluginRegistrant.asFile.isFile) {
+            "Android plugin registration is missing. Run flutter pub get before building a release APK."
+        }
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

@@ -31,9 +31,7 @@ class MyPage extends StatelessWidget {
             children: [
               const _MyProfileHero(),
               SizedBox(height: desktop ? 24 : 20),
-              desktop
-                  ? _MyDesktopSettings(onOpen: _open)
-                  : _MyMobileSettings(onOpen: _open),
+              _MySettings(desktop: desktop, onOpen: _open),
             ],
           );
         },
@@ -94,7 +92,6 @@ class _MyProfileHero extends StatelessWidget {
                 ],
               ),
             ),
-            CheckDIcon(CheckDIconType.forward, color: AppColors.muted),
           ],
         );
       },
@@ -102,19 +99,20 @@ class _MyProfileHero extends StatelessWidget {
   );
 }
 
-class _MyMobileSettings extends StatelessWidget {
-  const _MyMobileSettings({required this.onOpen});
+class _MySettings extends StatelessWidget {
+  const _MySettings({required this.desktop, required this.onOpen});
 
+  final bool desktop;
   final void Function(BuildContext, Widget) onOpen;
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      _myAgentSection(onOpen, context),
-      const SizedBox(height: 14),
+  Widget build(BuildContext context) {
+    final gap = desktop ? 18.0 : 14.0;
+    final sections = [
       _MySection(
         title: '时间与课程',
         tone: AppColors.blueMist,
+        stretch: desktop,
         children: [
           _MyTile(
             icon: CheckDIconType.schedule,
@@ -135,47 +133,42 @@ class _MyMobileSettings extends StatelessWidget {
       _MySection(
         title: '事项与分类',
         tone: AppColors.lavender,
+        stretch: desktop,
         children: [
           _MyTile(
             icon: CheckDIconType.tag,
             color: AppColors.accentLavender,
             title: '标签管理',
             subtitle: '编辑事项颜色与分类',
-            onTap: () => onOpen(context, TagsPage()),
-          ),
-          _MyTile(
-            icon: CheckDIconType.defaultItem,
-            color: AppColors.accentLavender,
-            title: '默认事项设置',
-            subtitle: '预留默认目标与行为设置',
+            onTap: () => onOpen(context, const TagsPage()),
           ),
         ],
       ),
-      _myReminderSection(onOpen, context),
+      _MySection(
+        title: '提醒与通知',
+        tone: AppColors.blush,
+        stretch: desktop,
+        children: [
+          _MyTile(
+            icon: CheckDIconType.reminder,
+            color: AppColors.primaryStrong,
+            title: '提醒设置',
+            subtitle: '课程与事项提醒、通知权限',
+            onTap: () => onOpen(context, const ReminderSettingsPage()),
+          ),
+        ],
+      ),
       _MySection(
         title: '外观与小羊',
         tone: AppColors.lavender,
+        stretch: desktop,
         children: [
           _MyTile(
             icon: CheckDIconType.appearance,
             color: AppColors.accentLavender,
-            title: '换皮肤',
-            subtitle: '小羊日常、雾蓝与素纸',
+            title: '外观设置',
+            subtitle: '更换皮肤与应用图标',
             onTap: () => onOpen(context, const AppearanceSettingsPage()),
-          ),
-          _MyTile(
-            icon: CheckDIconType.widget,
-            color: AppColors.accentBlue,
-            title: '更换图标',
-            subtitle: '选择标识与下载桌面图标',
-            onTap: () =>
-                onOpen(context, const AppearanceSettingsPage(showIcons: true)),
-          ),
-          _MyTile(
-            icon: CheckDIconType.mascot,
-            color: AppColors.accentLavender,
-            title: '小羊 / IP 设置',
-            subtitle: '管理小羊的显示与状态表现',
           ),
         ],
       ),
@@ -188,280 +181,97 @@ class _MyMobileSettings extends StatelessWidget {
             color: AppColors.accentMint,
             title: '账号与同步',
             subtitle: '查看云同步状态与本机数据',
-            onTap: () => onOpen(context, AccountSyncPage()),
-          ),
-          _MyTile(
-            icon: CheckDIconType.backup,
-            color: AppColors.accentMint,
-            title: '数据备份',
-            subtitle: '查看备份与同步状态',
-          ),
-          _MyTile(
-            icon: CheckDIconType.privacy,
-            color: AppColors.accentMint,
-            title: '数据与隐私',
-            subtitle: '导出、清理与隐私说明',
+            onTap: () => onOpen(context, const AccountSyncPage()),
           ),
         ],
       ),
-      _MySection(
-        title: '其他',
-        tone: AppColors.cream,
-        children: [
-          _MyTile(
-            icon: CheckDIconType.help,
-            color: AppColors.orange,
-            title: '帮助与反馈',
-            subtitle: '常见问题与意见反馈',
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _MySection(
+          title: '智能体',
+          tone: AppColors.blueMist,
+          children: [
+            _MyTile(
+              icon: CheckDIconType.insight,
+              color: AppColors.primaryStrong,
+              title: 'CheckD 智能体',
+              subtitle: '聊目标、读课表、调整任务与日程',
+              onTap: () => onOpen(context, const AgentPage()),
+            ),
+          ],
+        ),
+        if (desktop)
+          for (var index = 0; index < sections.length - 1; index += 2) ...[
+            SizedBox(height: gap),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: sections[index]),
+                  SizedBox(width: gap),
+                  Expanded(child: sections[index + 1]),
+                ],
+              ),
+            ),
+          ],
+        if (desktop) ...[
+          SizedBox(height: gap),
+          Row(
+            children: [
+              Expanded(child: sections.last),
+              SizedBox(width: gap),
+              const Spacer(),
+            ],
           ),
-          _MyTile(
-            icon: CheckDIconType.about,
-            color: AppColors.orange,
-            title: '关于 App',
-            subtitle: '版本信息与项目说明',
-          ),
-        ],
-      ),
-    ],
-  );
+        ] else
+          for (final section in sections) ...[SizedBox(height: gap), section],
+      ],
+    );
+  }
 }
-
-Widget _myReminderSection(
-  void Function(BuildContext, Widget) onOpen,
-  BuildContext context,
-) => _MySection(
-  title: '提醒与闹钟',
-  tone: AppColors.blush,
-  children: [
-    _MyTile(
-      icon: CheckDIconType.reminder,
-      color: AppColors.primaryStrong,
-      title: '提醒设置',
-      subtitle: '管理事项与课程提醒',
-      onTap: () => onOpen(context, const ReminderSettingsPage()),
-    ),
-    _MyTile(
-      icon: CheckDIconType.alarm,
-      color: AppColors.primaryStrong,
-      title: '闹钟设置',
-      subtitle: '管理响铃与稍后提醒',
-    ),
-    _MyTile(
-      icon: CheckDIconType.permission,
-      color: AppColors.primaryStrong,
-      title: '通知权限',
-      subtitle: '查看系统通知权限状态',
-      onTap: () => onOpen(context, const ReminderSettingsPage()),
-    ),
-  ],
-);
-
-class _MyDesktopSettings extends StatelessWidget {
-  const _MyDesktopSettings({required this.onOpen});
-
-  final void Function(BuildContext, Widget) onOpen;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      _myAgentSection(onOpen, context),
-      const SizedBox(height: 18),
-      Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(child: _courseSection(context)),
-          const SizedBox(width: 18),
-          Expanded(child: _categorySection(context)),
-        ],
-      ),
-      const SizedBox(height: 18),
-      Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(child: _myReminderSection(onOpen, context)),
-          const SizedBox(width: 18),
-          Expanded(child: _appearanceSection(context)),
-        ],
-      ),
-      const SizedBox(height: 18),
-      Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(child: _dataSection(context)),
-          const SizedBox(width: 18),
-          Expanded(child: _otherSection()),
-        ],
-      ),
-    ],
-  );
-
-  Widget _courseSection(BuildContext context) => _MySection(
-    title: '时间与课程',
-    tone: AppColors.blueMist,
-    children: [
-      _MyTile(
-        icon: CheckDIconType.schedule,
-        color: AppColors.accentBlue,
-        title: '作息模板',
-        subtitle: '管理每日课程时间段',
-        onTap: () => onOpen(context, const ScheduleTemplatePage()),
-      ),
-      _MyTile(
-        icon: CheckDIconType.semester,
-        color: AppColors.accentBlue,
-        title: '学期与课程设置',
-        subtitle: '管理课程安排与学期计划',
-        onTap: () => onOpen(context, const SemesterSettingsPage()),
-      ),
-    ],
-  );
-
-  Widget _categorySection(BuildContext context) => _MySection(
-    title: '事项与分类',
-    tone: AppColors.lavender,
-    children: [
-      _MyTile(
-        icon: CheckDIconType.tag,
-        color: AppColors.accentLavender,
-        title: '标签管理',
-        subtitle: '编辑事项颜色与分类',
-        onTap: () => onOpen(context, TagsPage()),
-      ),
-      _MyTile(
-        icon: CheckDIconType.defaultItem,
-        color: AppColors.accentLavender,
-        title: '默认事项设置',
-        subtitle: '预留默认目标与行为设置',
-      ),
-    ],
-  );
-
-  Widget _appearanceSection(BuildContext context) => _MySection(
-    title: '外观与小羊',
-    tone: AppColors.lavender,
-    children: [
-      _MyTile(
-        icon: CheckDIconType.appearance,
-        color: AppColors.accentLavender,
-        title: '换皮肤',
-        subtitle: '小羊日常、雾蓝与素纸',
-        onTap: () => onOpen(context, const AppearanceSettingsPage()),
-      ),
-      _MyTile(
-        icon: CheckDIconType.widget,
-        color: AppColors.accentBlue,
-        title: '更换图标',
-        subtitle: '选择标识与下载桌面图标',
-        onTap: () =>
-            onOpen(context, const AppearanceSettingsPage(showIcons: true)),
-      ),
-      _MyTile(
-        icon: CheckDIconType.mascot,
-        color: AppColors.accentLavender,
-        title: '小羊 / IP 设置',
-        subtitle: '管理小羊的显示与状态表现',
-      ),
-    ],
-  );
-
-  Widget _dataSection(BuildContext context) => _MySection(
-    title: '数据',
-    tone: AppColors.mint,
-    children: [
-      _MyTile(
-        icon: CheckDIconType.backup,
-        color: AppColors.accentMint,
-        title: '账号与同步',
-        subtitle: '查看云同步状态与本机数据',
-        onTap: () => onOpen(context, const AccountSyncPage()),
-      ),
-      _MyTile(
-        icon: CheckDIconType.backup,
-        color: AppColors.accentMint,
-        title: '数据备份',
-        subtitle: '查看备份与同步状态',
-      ),
-      _MyTile(
-        icon: CheckDIconType.privacy,
-        color: AppColors.accentMint,
-        title: '数据与隐私',
-        subtitle: '导出、清理与隐私说明',
-      ),
-    ],
-  );
-
-  Widget _otherSection() => _MySection(
-    title: '其他',
-    tone: AppColors.cream,
-    children: [
-      _MyTile(
-        icon: CheckDIconType.help,
-        color: AppColors.orange,
-        title: '帮助与反馈',
-        subtitle: '常见问题与意见反馈',
-      ),
-      _MyTile(
-        icon: CheckDIconType.about,
-        color: AppColors.orange,
-        title: '关于 App',
-        subtitle: '版本信息与项目说明',
-      ),
-    ],
-  );
-}
-
-Widget _myAgentSection(
-  void Function(BuildContext, Widget) onOpen,
-  BuildContext context,
-) => _MySection(
-  title: '智能体',
-  tone: AppColors.blueMist,
-  children: [
-    _MyTile(
-      icon: CheckDIconType.insight,
-      color: AppColors.primaryStrong,
-      title: 'CheckD 智能体',
-      subtitle: '聊目标、读课表、调整任务与日程',
-      onTap: () => onOpen(context, const AgentPage()),
-    ),
-  ],
-);
 
 class _MySection extends StatelessWidget {
   const _MySection({
     required this.title,
     required this.tone,
     required this.children,
+    this.stretch = false,
   });
 
   final String title;
   final Color tone;
   final List<Widget> children;
+  final bool stretch;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 2),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 8),
-          child: Text(
-            title,
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontSize: 16),
+  Widget build(BuildContext context) {
+    final card = CheckDSurface(
+      level: CheckDSurfaceLevel.raised,
+      radius: BorderRadius.circular(20),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Column(children: _separatedChildren()),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 8),
+            child: Text(
+              title,
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontSize: 16),
+            ),
           ),
-        ),
-        CheckDSurface(
-          level: CheckDSurfaceLevel.raised,
-          radius: BorderRadius.circular(20),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Column(children: _separatedChildren()),
-        ),
-      ],
-    ),
-  );
+          if (stretch) Expanded(child: card) else card,
+        ],
+      ),
+    );
+  }
 
   List<Widget> _separatedChildren() {
     final result = <Widget>[];
@@ -490,14 +300,14 @@ class _MyTile extends StatelessWidget {
     required this.color,
     required this.title,
     required this.subtitle,
-    this.onTap,
+    required this.onTap,
   });
 
   final CheckDIconType icon;
   final Color color;
   final String title;
   final String subtitle;
-  final VoidCallback? onTap;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) => CheckDHoverLift(

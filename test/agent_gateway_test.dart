@@ -87,6 +87,42 @@ void main() {
     },
   );
   test(
+    'truncated proposals explain retry without exposing provider text',
+    () async {
+      final bridge = gateway(
+        MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'error': {
+                'code': 'truncated_proposal',
+                'message': 'private-provider-body',
+              },
+            }),
+            502,
+          ),
+        ),
+      );
+      await expectLater(
+        bridge.propose(request: '导入课表', context: context, history: []),
+        throwsA(
+          isA<AgentException>()
+              .having((e) => e.code, 'code', 'truncated_proposal')
+              .having(
+                (e) => e.message,
+                'safe actionable error',
+                allOf(
+                  contains('回复不完整'),
+                  contains('本次没有写入'),
+                  contains('分批'),
+                  contains('避免重复导入'),
+                  isNot(contains('private-provider-body')),
+                ),
+              ),
+        ),
+      );
+    },
+  );
+  test(
     'oversized attachment text fails before sending and leaves caller data intact',
     () async {
       var sent = false;

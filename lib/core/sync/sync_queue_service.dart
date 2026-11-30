@@ -79,7 +79,7 @@ class SyncQueueService {
     required Map<String, Object?> payload,
     String? userId,
   }) async {
-    if (_applyScope?.isApplying ?? false) return;
+    if (_applyScope?.isApplyingInCurrentZone ?? false) return;
     final now = DateTime.now().toUtc();
     await _database.transaction(() async {
       int? generation;

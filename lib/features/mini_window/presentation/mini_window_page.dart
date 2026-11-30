@@ -122,6 +122,7 @@ class _MiniWindowPageState extends ConsumerState<MiniWindowPage>
       ),
     );
     await windowManager.setAsFrameless();
+    await applyWindowsMiniWindowCorners(AppRadius.importantCard.x);
     await windowManager.setAlwaysOnTop(true);
     final restored = await _restorePosition(_preferences, size);
     if (!restored) await windowManager.setAlignment(Alignment.topRight);
@@ -336,19 +337,17 @@ class _MiniWindowPageState extends ConsumerState<MiniWindowPage>
             onClose: windowManager.close,
           );
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: isMacOS
+          ? Colors.transparent
+          : AppColors.surfaceSoft.withValues(alpha: 1),
       body: ClipRRect(
         borderRadius: const BorderRadius.all(AppRadius.importantCard),
         child: CustomPaint(
           foregroundPainter: isMacOS ? const _FloatingWidgetRimPainter() : null,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: isMacOS
-                  ? const Color(0x08FFF3F6)
-                  : const Color(0x70FFF9FA),
-              border: isMacOS
-                  ? null
-                  : Border.all(color: const Color(0xB8FFFFFF)),
+              color: isMacOS ? const Color(0x08FFF3F6) : null,
+              border: isMacOS ? null : Border.all(color: AppColors.border),
               borderRadius: const BorderRadius.all(AppRadius.importantCard),
             ),
             child: SafeArea(child: body),

@@ -2,6 +2,7 @@ import 'package:check_d/core/theme/app_theme.dart';
 import 'package:check_d/features/statistics/application/statistics_providers.dart';
 import 'package:check_d/features/statistics/domain/statistics_models.dart';
 import 'package:check_d/features/statistics/presentation/statistics_page.dart';
+import 'package:check_d/shared/widgets/check_d_design.dart';
 import 'package:check_d/shared/widgets/mascot.dart';
 import 'package:check_d/features/tasks/application/task_providers.dart';
 import 'package:flutter/material.dart';
@@ -84,6 +85,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('本周主动专注'), findsOneWidget);
       expect(find.text('0/1'), findsOneWidget);
+      expectPanelPair(tester, '每日专注时长', '本周专注时间分布', sideBySide: width == 1280);
+      expectPanelPair(
+        tester,
+        '先把目标调得更可持续',
+        '周期事项表现',
+        sideBySide: width == 1280,
+      );
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('年', skipOffstage: false));
       await tester.pumpAndSettle();
@@ -93,6 +101,7 @@ void main() {
       await tester.tap(find.text('月', skipOffstage: false));
       await tester.pumpAndSettle();
       expect(find.text('本月主动专注'), findsOneWidget);
+      expectPanelPair(tester, '每日专注时长', '本月专注时间分布', sideBySide: width == 1280);
       expect(tester.takeException(), isNull);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
@@ -128,4 +137,25 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+}
+
+void expectPanelPair(
+  WidgetTester tester,
+  String leadingTitle,
+  String trailingTitle, {
+  required bool sideBySide,
+}) {
+  Rect cardBounds(String title) => tester.getRect(
+    find.ancestor(of: find.text(title), matching: find.byType(CheckDSurface)),
+  );
+
+  final leading = cardBounds(leadingTitle);
+  final trailing = cardBounds(trailingTitle);
+  if (sideBySide) {
+    expect(leading.right, lessThan(trailing.left));
+    expect(leading.top, closeTo(trailing.top, .01));
+    expect(leading.bottom, closeTo(trailing.bottom, .01));
+  } else {
+    expect(leading.bottom, lessThan(trailing.top));
+  }
 }

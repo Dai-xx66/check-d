@@ -14,6 +14,11 @@ class CourseListPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final courses = ref.watch(coursesProvider);
+    final hasCourses = courses.when<bool?>(
+      data: (items) => items.isNotEmpty,
+      loading: () => null,
+      error: (_, _) => null,
+    );
     return Scaffold(
       appBar: AppBar(
         title: const Text('课程管理'),
@@ -27,23 +32,21 @@ class CourseListPage extends ConsumerWidget {
             ),
             icon: const Icon(Icons.ios_share_rounded),
           ),
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              foregroundColor: Theme.of(context).colorScheme.primary,
-            ),
-            onPressed: () => Navigator.of(context).push<bool>(
-              MaterialPageRoute(
-                builder: (_) => const CourseScheduleImportPage(),
+          if (hasCourses != false)
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.primary,
               ),
+              onPressed: () => _openImport(context),
+              icon: const Icon(Icons.document_scanner_outlined),
+              label: const Text('导入课程'),
             ),
-            icon: const Icon(Icons.document_scanner_outlined),
-            label: const Text('导入课程'),
-          ),
-          IconButton(
-            tooltip: '添加课程',
-            onPressed: () => _openForm(context),
-            icon: const Icon(Icons.add_rounded),
-          ),
+          if (hasCourses == null)
+            IconButton(
+              tooltip: '添加课程',
+              onPressed: () => _openForm(context),
+              icon: const Icon(Icons.add_rounded),
+            ),
         ],
       ),
       body: courses.when(
@@ -52,11 +55,7 @@ class CourseListPage extends ConsumerWidget {
         data: (items) => items.isEmpty
             ? _EmptyCourses(
                 onAdd: () => _openForm(context),
-                onImport: () => Navigator.of(context).push<bool>(
-                  MaterialPageRoute(
-                    builder: (_) => const CourseScheduleImportPage(),
-                  ),
-                ),
+                onImport: () => _openImport(context),
               )
             : ListView.separated(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
@@ -75,22 +74,25 @@ class CourseListPage extends ConsumerWidget {
                 ),
               ),
       ),
-      floatingActionButton: courses.maybeWhen(
-        data: (items) => items.isNotEmpty
-            ? FloatingActionButton.extended(
-                onPressed: () => _openForm(context),
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('添加课程'),
-              )
-            : null,
-        orElse: () => null,
-      ),
+      floatingActionButton: hasCourses == true
+          ? FloatingActionButton.extended(
+              onPressed: () => _openForm(context),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('添加课程'),
+            )
+          : null,
     );
   }
 
   void _openForm(BuildContext context, [CourseDetails? course]) {
     Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => CourseFormPage(initialCourse: course)),
+    );
+  }
+
+  void _openImport(BuildContext context) {
+    Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const CourseScheduleImportPage()),
     );
   }
 

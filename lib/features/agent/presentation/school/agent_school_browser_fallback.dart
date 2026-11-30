@@ -17,7 +17,7 @@ class FallbackSchoolBrowser implements AgentSchoolBrowser {
   @override
   Widget buildView() => const SizedBox.shrink();
   @override
-  Future<Object?> extract() async => null;
+  Future<Object?> extract({int? academicYear, int? semester}) async => null;
   @override
   void dispose() {}
 }

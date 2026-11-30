@@ -4,10 +4,23 @@ import 'dart:io';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 bool get supportsDesktopMiniWindow =>
     !kIsWeb && (Platform.isMacOS || Platform.isWindows);
+
+const _miniWindowFrameChannel = OptionalMethodChannel(
+  'check_d/mini_window_frame',
+);
+
+Future<void> applyWindowsMiniWindowCorners(double radius) async {
+  if (kIsWeb || !Platform.isWindows) return;
+  await _miniWindowFrameChannel.invokeMethod<void>(
+    'setCornerRadius',
+    radius.round(),
+  );
+}
 
 class DesktopWindowArguments {
   const DesktopWindowArguments._({this.ownerId});

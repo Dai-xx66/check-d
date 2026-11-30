@@ -34,6 +34,7 @@ dependencies:
   archive: ^3.6.1
   xml: ^6.6.1
   pdfx: 2.11.0
+  url_launcher: ^6.3.2
   webview_flutter: ^4.14.1
   webview_windows: ^0.4.0
   web: ^1.1.1

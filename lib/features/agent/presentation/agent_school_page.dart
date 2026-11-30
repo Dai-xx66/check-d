@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../data/agent_attachment_service.dart';
@@ -21,10 +22,13 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
   final _form = GlobalKey<FormState>();
   late final TextEditingController _url;
   final _preview = TextEditingController();
+  final _academicYear = TextEditingController();
+  int? _semester;
   late final AgentSchoolBrowser _browser;
   bool _busy = false;
   bool _opened = false;
   bool _truncated = false;
+  bool _canSelectSchoolTerm = false;
   String? _schoolHost;
   String? _error;
 
@@ -45,10 +49,11 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
     _browser.dispose();
     _url.dispose();
     _preview.dispose();
+    _academicYear.dispose();
     super.dispose();
   }
 
-  Future<void> _open() async {
+  Future<void> _open({bool schoolHome = false}) async {
     if (!_form.currentState!.validate()) return;
     setState(() {
       _busy = true;
@@ -56,11 +61,15 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
     });
     try {
       final uri = validateSchoolUrl(_url.text);
-      await _browser.open(uri);
+      final target = schoolHome ? uri : schoolTimetableEntry(uri) ?? uri;
+      await _browser.open(target);
       if (!mounted) return;
       setState(() {
         _opened = true;
         _schoolHost = uri.host;
+        _canSelectSchoolTerm =
+            target.host == 'jwx.gzmtu.edu.cn' &&
+            target.path == '/jwglxt/kbcx/xskbcxMobile_cxTimeTableIndex.html';
       });
     } catch (error) {
       if (mounted) {
@@ -75,13 +84,47 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
     }
   }
 
+  Future<void> _openInSystemBrowser() async {
+    if (!_form.currentState!.validate()) return;
+    final address = validateSchoolUrl(_url.text);
+    try {
+      if (await launchUrl(
+        schoolTimetableEntry(address) ?? address,
+        mode: LaunchMode.externalApplication,
+      )) {
+        return;
+      }
+    } on Exception {
+      // Keep the entered address and the current embedded session available.
+    }
+    if (mounted) {
+      setState(() {
+        _error = '没能打开系统浏览器。可以复制上方的学校网址，再到浏览器打开。';
+      });
+    }
+  }
+
   Future<void> _extract() async {
+    final useSchoolTerm = _canSelectSchoolTerm;
+    final yearText = _academicYear.text.trim();
+    final year = int.tryParse(yearText);
+    if (useSchoolTerm &&
+        (yearText.isNotEmpty || _semester != null) &&
+        (year == null || year < 2000 || year > 2100 || _semester == null)) {
+      setState(() => _error = '请填写学年起始年份并选择学期，例如 2026 和第 1 学期。');
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final extraction = decodeSchoolExtraction(await _browser.extract());
+      final extraction = decodeSchoolExtraction(
+        await _browser.extract(
+          academicYear: useSchoolTerm ? year : null,
+          semester: useSchoolTerm ? _semester : null,
+        ),
+      );
       if (!mounted) return;
       setState(() {
         _preview.text = extraction.text;
@@ -118,7 +161,7 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
         kind: '教务课表',
         text: text,
         note:
-            '由用户在本机提取、检查并编辑；添加附件不会自动上传。课表的有效起止日期、周次和作息仍需确认。${_truncated ? '原课表超过提取上限，仅保留前20张表、每表400行、32列与60000字，请拆分补充其余内容。' : ''}',
+            '由用户在本机提取、检查并编辑；添加附件不会自动上传。课表的有效起止日期、周次和作息仍需确认。${_truncated ? '课表提取不完整：可能有超出数量上限或无法识别的课程，请核对学校网页并补充。' : ''}',
       ),
     );
   }
@@ -155,7 +198,7 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Text(
-                                    '登录、提取、检查，再添加',
+                                    '登录学校网站，提取课表',
                                     style: theme.textTheme.titleMedium,
                                   ),
                                 ),
@@ -163,7 +206,7 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
                             ),
                             const SizedBox(height: 12),
                             const Text(
-                              '你直接在学校网页登录，CheckD不收集账号密码。提取只读取可见表格，不读取登录表单、Cookie或浏览器存储。检查后添加到对话，点击发送才会提交。',
+                              '账号密码只在学校网页输入。课表内容先留在本机，核对并点击「AI 提取课程」后才会发送给小羊。',
                             ),
                             const SizedBox(height: 12),
                             Text(
@@ -205,35 +248,126 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
                                 },
                               ),
                               const SizedBox(height: 16),
-                              Wrap(
-                                spacing: 12,
-                                runSpacing: 12,
-                                children: [
-                                  FilledButton.tonalIcon(
-                                    onPressed: _busy ? null : _open,
-                                    icon: const Icon(Icons.open_in_browser),
-                                    label: Text(
-                                      _browser.canExtract
-                                          ? '打开并自行登录'
-                                          : '在浏览器打开',
-                                    ),
-                                  ),
-                                  if (_browser.canExtract)
-                                    OutlinedButton.icon(
-                                      onPressed: _busy || !_opened
-                                          ? null
-                                          : _extract,
-                                      icon: const Icon(
-                                        Icons.table_view_outlined,
+                              ValueListenableBuilder<TextEditingValue>(
+                                valueListenable: _url,
+                                builder: (context, value, _) {
+                                  final hasDirectEntry =
+                                      schoolTimetableEntry(
+                                        Uri.tryParse(value.text.trim()),
+                                      ) !=
+                                      null;
+                                  return Wrap(
+                                    spacing: 12,
+                                    runSpacing: 12,
+                                    children: [
+                                      FilledButton.tonalIcon(
+                                        onPressed: _busy ? null : _open,
+                                        icon: const Icon(Icons.open_in_browser),
+                                        label: Text(
+                                          _browser.canExtract
+                                              ? (hasDirectEntry
+                                                    ? '打开个人课表'
+                                                    : '打开并自行登录')
+                                              : '在浏览器打开',
+                                        ),
                                       ),
-                                      label: const Text('提取当前课表'),
-                                    ),
-                                ],
+                                      if (_browser.canExtract)
+                                        OutlinedButton.icon(
+                                          onPressed: _busy || !_opened
+                                              ? null
+                                              : _extract,
+                                          icon: const Icon(
+                                            Icons.table_view_outlined,
+                                          ),
+                                          label: const Text('一键提取课表'),
+                                        ),
+                                      if (hasDirectEntry)
+                                        TextButton(
+                                          onPressed: _busy
+                                              ? null
+                                              : () => _open(schoolHome: true),
+                                          child: const Text('打开教务首页'),
+                                        ),
+                                    ],
+                                  );
+                                },
                               ),
-                              if (_busy)
+                              if (_opened &&
+                                  _browser.canExtract &&
+                                  _canSelectSchoolTerm) ...[
+                                const SizedBox(height: 16),
+                                Wrap(
+                                  spacing: 12,
+                                  runSpacing: 12,
+                                  children: [
+                                    SizedBox(
+                                      width: 180,
+                                      child: TextField(
+                                        key: const ValueKey(
+                                          'school-academic-year',
+                                        ),
+                                        controller: _academicYear,
+                                        keyboardType: TextInputType.number,
+                                        enabled: !_busy,
+                                        decoration: const InputDecoration(
+                                          labelText: '学年起始年份',
+                                          hintText: '例如 2026',
+                                        ),
+                                      ),
+                                    ),
+                                    SizedBox(
+                                      width: 180,
+                                      child: DropdownButtonFormField<int>(
+                                        key: const ValueKey('school-semester'),
+                                        initialValue: _semester,
+                                        decoration: const InputDecoration(
+                                          labelText: '学期',
+                                        ),
+                                        items: const [
+                                          DropdownMenuItem(
+                                            value: 1,
+                                            child: Text('第 1 学期'),
+                                          ),
+                                          DropdownMenuItem(
+                                            value: 2,
+                                            child: Text('第 2 学期'),
+                                          ),
+                                        ],
+                                        onChanged: _busy
+                                            ? null
+                                            : (value) => setState(
+                                                () => _semester = value,
+                                              ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                                 const Padding(
-                                  padding: EdgeInsets.only(top: 16),
-                                  child: LinearProgressIndicator(),
+                                  padding: EdgeInsets.only(top: 8),
+                                  child: Text('填写学年和学期后，一键提取该学期的课表。'),
+                                ),
+                              ],
+                              if (_opened && _browser.canExtract)
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 12),
+                                  child: Text(
+                                    '登录后点「一键提取课表」。如果没找到，请在学校网页打开「我的课表」「学生课表」或同类页面，再试一次。',
+                                  ),
+                                ),
+                              if (_busy)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 16),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Text(
+                                        _opened ? '正在查找并提取课表…' : '正在打开学校网页…',
+                                      ),
+                                      const SizedBox(height: 8),
+                                      const LinearProgressIndicator(),
+                                    ],
+                                  ),
                                 ),
                               if (_error != null)
                                 Padding(
@@ -246,6 +380,17 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
                                         color: theme.colorScheme.error,
                                       ),
                                     ),
+                                  ),
+                                ),
+                              if (_error != null &&
+                                  _browser.canExtract &&
+                                  !_busy)
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: TextButton.icon(
+                                    onPressed: _openInSystemBrowser,
+                                    icon: const Icon(Icons.open_in_new),
+                                    label: const Text('用系统浏览器打开'),
                                   ),
                                 ),
                               if (_opened && _browser.canExtract)
@@ -271,13 +416,13 @@ class _AgentSchoolPageState extends State<AgentSchoolPage> {
                             Text('检查课表内容', style: theme.textTheme.titleMedium),
                             const SizedBox(height: 8),
                             const Text(
-                              '也可以直接粘贴课表文本或HTML。请删除姓名、学号等无关信息，保留日期范围、周次、课程名、星期和起止时间。',
+                              '也可以直接粘贴课表文本或HTML。请删除姓名、学号等无关信息，保留学年、学期、第一周日期、学期结束日期、周次和上课时间。',
                             ),
                             if (_truncated)
                               Padding(
                                 padding: const EdgeInsets.only(top: 12),
                                 child: Text(
-                                  '课表超过提取上限，当前预览只保留部分内容。请拆分并补充其余课表。',
+                                  '课表提取不完整：可能有超出数量上限或无法识别的课程，请核对学校网页并补充。',
                                   style: TextStyle(color: AppColors.orange),
                                 ),
                               ),
