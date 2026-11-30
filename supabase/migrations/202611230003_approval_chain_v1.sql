@@ -13,7 +13,9 @@
 --   函数 create or replace、策略 drop if exists 后重建。
 -- 【fail-closed】段 5 逐列比对类型/可空/默认值，任何一项不达标直接 raise，
 --   不让「脚本跑过了」被当成「schema 对了」。类型冲突不自动改（可能有损），直接报 BLOCKED。
--- 【回滚】见 docs/integration/.../rollback/ 下 M3 的 rollback 脚本。
+-- 【回滚】supabase/migrations/rollback/202611230003_approval_chain_v1_rollback.sql
+--   （2026-11-30 修正：此前指向 docs/integration/ 下的副本；那份是 PR #24 的文档副本，
+--     合并后不应再作为回滚来源。仓库内唯一回滚入口是上面这一份。）
 -- =====================================================================
 
 -- ---------- 目标列规格（本文件唯一的「应该长什么样」定义） ----------
