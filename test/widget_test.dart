@@ -2,6 +2,8 @@ import 'package:check_d/app/app.dart';
 import 'package:check_d/app/app_providers.dart';
 import 'package:check_d/core/config/app_config.dart';
 import 'package:check_d/core/database/app_database.dart';
+import 'package:check_d/core/notifications/notification_providers.dart';
+import 'package:check_d/core/notifications/notification_service.dart';
 import 'package:check_d/core/sync/sync_queue_service.dart';
 import 'package:check_d/features/calendar/presentation/calendar_page.dart';
 import 'package:check_d/features/courses/application/course_providers.dart';
@@ -14,7 +16,10 @@ import 'package:check_d/features/statistics/domain/statistics_models.dart';
 import 'package:check_d/features/tasks/application/task_providers.dart';
 import 'package:check_d/features/tasks/data/task_repository.dart';
 import 'package:check_d/features/tasks/domain/task_models.dart';
+import 'package:check_d/features/profile/presentation/appearance_settings_page.dart';
 import 'package:check_d/features/profile/presentation/my_page.dart';
+import 'package:check_d/features/profile/presentation/reminder_settings_page.dart';
+import 'package:check_d/shared/widgets/check_d_design.dart';
 import 'package:check_d/shared/widgets/mascot.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -77,6 +82,35 @@ void main() {
     expect(find.text('单次事项'), findsNothing);
     expect(find.text('我的'), findsOneWidget);
     expect(find.text('复盘'), findsNothing);
+
+    await tester.tap(find.text('添加'));
+    await tester.pumpAndSettle();
+    final mobilePanel = find
+        .descendant(of: find.byType(Dialog), matching: find.byType(Material))
+        .first;
+    expect(tester.getCenter(mobilePanel), const Offset(195, 422));
+    expect(tester.getSize(mobilePanel).width, lessThanOrEqualTo(358));
+    await tester.tap(find.text('智能导入课表'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入教务课表'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('今日待完成'), findsOneWidget);
+    await tester.tap(find.text('我的'));
+    await tester.pumpAndSettle();
+    for (final label in ['学期与课程设置', '管理全部课程', '从课程表导入']) {
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('智能体导入'), findsOneWidget);
+    expect(find.text('快速导入'), findsOneWidget);
+    expect(find.text('文件导入'), findsOneWidget);
+    await tester.tap(find.text('智能导入课表'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入教务课表'), findsOneWidget);
+    expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
@@ -223,6 +257,8 @@ void main() {
     Navigator.of(tester.element(find.text('今天做'))).pop();
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.byType(PageView));
+    await tester.pumpAndSettle();
     await tester.drag(find.byType(PageView), const Offset(-140, 0));
     await tester.pumpAndSettle();
     expect(find.text('明日待完成'), findsOneWidget);
@@ -267,7 +303,9 @@ void main() {
     await tester.tap(find.widgetWithText(OutlinedButton, '离线体验'));
     await tester.pumpAndSettle();
 
-    expect(find.text('快速创建'), findsOneWidget);
+    expect(find.text('新建'), findsOneWidget);
+    expect(find.text('我的'), findsOneWidget);
+    expect(find.text('设置'), findsNothing);
     expect(find.text('立即开始计时'), findsOneWidget);
     expect(find.text('Check D'), findsOneWidget);
     expect(find.text('今日待完成'), findsOneWidget);
@@ -287,7 +325,27 @@ void main() {
     expect(find.text('Check D'), findsOneWidget);
     expect(find.text('三日日程'), findsOneWidget);
     expect(find.text('今日时间轴'), findsOneWidget);
+    expect(find.text('周期任务'), findsNothing);
+    await tester.tap(find.text('新建'));
+    await tester.pumpAndSettle();
+    final panel = find
+        .descendant(of: find.byType(Dialog), matching: find.byType(Material))
+        .first;
+    expect(tester.getCenter(panel), const Offset(550, 400));
+    expect(tester.getSize(panel).width, lessThanOrEqualTo(540));
     expect(find.text('周期任务'), findsOneWidget);
+    await tester.tap(find.text('智能导入课表'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入教务课表'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    tester.view.physicalSize = const Size(2400, 1200);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('我的'));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(MyPage)).width, lessThanOrEqualTo(1280));
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -459,26 +517,105 @@ void main() {
     expect(find.text('当天完成度'), findsOneWidget);
   });
 
-  testWidgets('my page keeps all settings entries across responsive widths', (
+  testWidgets('my page consolidates settings at phone and desktop widths', (
     tester,
   ) async {
-    for (final size in [const Size(320, 720), const Size(1100, 800)]) {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+
+    for (final size in [
+      const Size(320, 720),
+      const Size(390, 844),
+      const Size(1280, 800),
+    ]) {
       tester.view.physicalSize = size;
-      tester.view.devicePixelRatio = 1;
-      await tester.pumpWidget(const MaterialApp(home: MyPage()));
+      await tester.pumpWidget(
+        ProviderScope(
+          key: ValueKey(size.width),
+          overrides: [
+            appDatabaseProvider.overrideWithValue(database),
+            supabaseClientProvider.overrideWithValue(null),
+            notificationPermissionStateProvider.overrideWith(
+              (_) async => NotificationPermissionState.granted,
+            ),
+          ],
+          child: const MaterialApp(home: MyPage()),
+        ),
+      );
       await tester.pumpAndSettle();
 
-      expect(find.text('我的小羊'), findsOneWidget);
-      expect(find.text('作息模板'), findsOneWidget);
-      expect(find.text('学期与课程设置'), findsOneWidget);
-      expect(find.text('标签管理'), findsOneWidget);
-      expect(find.text('提醒设置'), findsOneWidget);
-      expect(find.text('通知权限'), findsOneWidget);
-      expect(find.text('数据备份'), findsOneWidget);
-      expect(find.text('关于 App'), findsOneWidget);
+      for (final title in [
+        '我的小羊',
+        'CheckD 智能体',
+        '作息模板',
+        '学期与课程设置',
+        '标签管理',
+        '提醒设置',
+        '外观设置',
+        '账号与同步',
+      ]) {
+        expect(find.text(title), findsOneWidget);
+      }
+      for (final title in [
+        '通知权限',
+        '换皮肤',
+        '更换图标',
+        '默认事项设置',
+        '小羊 / IP 设置',
+        '闹钟设置',
+        '数据备份',
+        '数据与隐私',
+        '帮助与反馈',
+        '关于 App',
+      ]) {
+        expect(find.text(title), findsNothing);
+      }
+
+      if (size.width >= 900) {
+        final scheduleCard = find
+            .ancestor(
+              of: find.text('作息模板'),
+              matching: find.byType(CheckDSurface),
+            )
+            .first;
+        final tagsCard = find
+            .ancestor(
+              of: find.text('标签管理'),
+              matching: find.byType(CheckDSurface),
+            )
+            .first;
+        expect(
+          tester.getRect(scheduleCard).bottom,
+          tester.getRect(tagsCard).bottom,
+        );
+      }
+
+      await tester.ensureVisible(find.text('外观设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('外观设置'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AppearanceSettingsPage), findsOneWidget);
+      expect(find.text('换皮肤'), findsOneWidget);
+      await tester.tap(find.text('更换图标'));
+      await tester.pumpAndSettle();
+      expect(find.text('图标可以与任意皮肤搭配。'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('提醒设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('提醒设置'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReminderSettingsPage), findsOneWidget);
+      expect(find.text('通知权限已开启'), findsOneWidget);
+      expect(find.text('默认提醒'), findsOneWidget);
       expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
     }
-    tester.view.resetPhysicalSize();
-    tester.view.resetDevicePixelRatio();
   });
 }

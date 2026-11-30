@@ -19,13 +19,19 @@ class SemesterRepository {
   final String _userId;
   final Uuid _uuid = const Uuid();
 
+  SimpleSelectStatement<$SemesterRecordsTable, SemesterRecord>
+  _activeSemesters() => _database.select(_database.semesterRecords)
+    ..where((row) => row.userId.equals(_userId) & row.deletedAt.isNull())
+    ..orderBy([
+      (row) => OrderingTerm.desc(row.isCurrent),
+      (row) => OrderingTerm.desc(row.firstWeekStartDate),
+    ]);
+
+  Future<List<SemesterDetails>> loadSemesters() async =>
+      (await _activeSemesters().get()).map(_toDetails).toList();
+
   Stream<List<SemesterDetails>> watchSemesters() async* {
-    final query = _database.select(_database.semesterRecords)
-      ..where((row) => row.userId.equals(_userId) & row.deletedAt.isNull())
-      ..orderBy([
-        (row) => OrderingTerm.desc(row.isCurrent),
-        (row) => OrderingTerm.desc(row.firstWeekStartDate),
-      ]);
+    final query = _activeSemesters();
     List<SemesterDetails> map(List<SemesterRecord> rows) =>
         rows.map(_toDetails).toList();
     yield map(await query.get());

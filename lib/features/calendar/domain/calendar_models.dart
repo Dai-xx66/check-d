@@ -171,6 +171,7 @@ class CalendarOccurrence {
     this.subtitle,
     this.course,
     this.courseRule,
+    this.extraCourseOverrideId,
     this.courseTiming,
     this.classroom,
     this.task,
@@ -186,6 +187,7 @@ class CalendarOccurrence {
   final String? subtitle;
   final CourseDetails? course;
   final CourseScheduleRule? courseRule;
+  final String? extraCourseOverrideId;
   final CourseOccurrenceTiming? courseTiming;
   final String? classroom;
   final TaskDetails? task;

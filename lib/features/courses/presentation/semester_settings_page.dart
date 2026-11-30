@@ -26,8 +26,11 @@ class SemesterSettingsPage extends ConsumerWidget {
               templates.asData?.value ?? const <ScheduleTemplateDetails>[];
           final courseItems = courses.asData?.value ?? const <CourseDetails>[];
           final current = items.where((item) => item.isCurrent).firstOrNull;
+          final sidePadding = ((MediaQuery.sizeOf(context).width - 880) / 2)
+              .clamp(20.0, double.infinity)
+              .toDouble();
           return ListView(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 36),
+            padding: EdgeInsets.fromLTRB(sidePadding, 16, sidePadding, 36),
             children: [
               _CurrentSemesterCard(
                 semester: current,
@@ -41,7 +44,9 @@ class SemesterSettingsPage extends ConsumerWidget {
               _SectionHeader(
                 title: '全部学期',
                 actionLabel: '新建学期',
-                onAction: () => _openEditor(context, templateItems),
+                onAction: current == null
+                    ? null
+                    : () => _openEditor(context, templateItems),
               ),
               const SizedBox(height: 8),
               if (items.isEmpty)
@@ -457,18 +462,19 @@ class _SectionHeader extends StatelessWidget {
   });
   final String title;
   final String actionLabel;
-  final VoidCallback onAction;
+  final VoidCallback? onAction;
   @override
   Widget build(BuildContext context) => Row(
     children: [
       Expanded(
         child: Text(title, style: Theme.of(context).textTheme.titleMedium),
       ),
-      TextButton.icon(
-        onPressed: onAction,
-        icon: const Icon(Icons.add_rounded),
-        label: Text(actionLabel),
-      ),
+      if (onAction != null)
+        TextButton.icon(
+          onPressed: onAction,
+          icon: const Icon(Icons.add_rounded),
+          label: Text(actionLabel),
+        ),
     ],
   );
 }

@@ -54,14 +54,44 @@ class DayScheduleRepository {
     return rows.map(_toOverride).toList();
   }
 
+  Future<List<DailyItemOverride>> loadCourseOverridesBetween(
+    DateTime start,
+    DateTime end,
+  ) async {
+    final rows =
+        await (_database.select(_database.dailyItemOverrideRecords)
+              ..where(
+                (row) =>
+                    row.userId.equals(_userId) &
+                    row.itemType.equals(DayItemType.course.name) &
+                    row.localDate.isBetweenValues(
+                      localDateKey(start),
+                      localDateKey(end),
+                    ) &
+                    row.deletedAt.isNull(),
+              )
+              ..orderBy([(row) => OrderingTerm.asc(row.updatedAt)]))
+            .get();
+    return rows.map(_toOverride).toList();
+  }
+
   Future<String> saveDailyOverride(
     DailyItemOverrideDraft draft, {
     String? overrideId,
-  }) async {
+  }) => _database.transaction(() async {
     _validateOverride(draft);
     final now = DateTime.now().toUtc();
-    final id = overrideId ?? _uuid.v4();
     final localDate = localDateKey(draft.localDate);
+    final existing =
+        await (_database.select(_database.dailyItemOverrideRecords)..where(
+              (row) =>
+                  row.userId.equals(_userId) &
+                  row.itemType.equals(draft.itemType.name) &
+                  row.itemId.equals(draft.itemId) &
+                  row.localDate.equals(localDate),
+            ))
+            .getSingleOrNull();
+    final id = overrideId ?? existing?.id ?? _uuid.v4();
     await _database
         .into(_database.dailyItemOverrideRecords)
         .insertOnConflictUpdate(
@@ -78,8 +108,9 @@ class DayScheduleRepository {
             targetDurationSeconds: Value(draft.targetDurationSeconds),
             temporaryClassroom: Value(_clean(draft.temporaryClassroom)),
             notes: Value(_clean(draft.notes)),
-            createdAt: now,
+            createdAt: existing?.createdAt ?? now,
             updatedAt: now,
+            deletedAt: const Value(null),
           ),
         );
     await _syncQueue.enqueue(
@@ -103,7 +134,35 @@ class DayScheduleRepository {
       userId: _userId,
     );
     return id;
-  }
+  });
+
+  Future<void> archiveExtraCourse(String overrideId) =>
+      _database.transaction(() async {
+        final now = DateTime.now().toUtc();
+        final changed =
+            await (_database.update(_database.dailyItemOverrideRecords)..where(
+                  (row) =>
+                      row.id.equals(overrideId) &
+                      row.userId.equals(_userId) &
+                      row.itemType.equals(DayItemType.course.name) &
+                      row.action.equals(DayOverrideAction.extraCourse.name) &
+                      row.deletedAt.isNull(),
+                ))
+                .write(
+                  DailyItemOverrideRecordsCompanion(
+                    deletedAt: Value(now),
+                    updatedAt: Value(now),
+                  ),
+                );
+        if (changed == 0) return;
+        await _syncQueue.enqueue(
+          entityType: 'daily_item_overrides',
+          entityId: overrideId,
+          operation: SyncOperationType.archive,
+          payload: {'id': overrideId, 'deleted_at': now.toIso8601String()},
+          userId: _userId,
+        );
+      });
 
   Stream<List<ReminderRule>> watchReminderRules({
     DayItemType? ownerType,
