@@ -387,7 +387,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('CheckD 智能体'), findsOneWidget);
         expect(find.text('先说说，你想完成什么？'), findsOneWidget);
-        await tester.tap(find.text('在 WorkBuddy 使用 CheckD'));
+        await tester.tap(
+          find.text(width < 600 ? 'WorkBuddy 指南' : '在 WorkBuddy 使用 CheckD'),
+        );
         await tester.pumpAndSettle();
         expect(find.textContaining('CheckD 专属专家'), findsOneWidget);
         await tester.tap(find.text('知道了'));
@@ -404,6 +406,7 @@ void main() {
           find.byKey(const ValueKey('agent-composer')),
           '创建一个学习事项',
         );
+        await tester.pump();
         await tester.tap(find.byKey(const ValueKey('agent-send')));
         await tester.pumpAndSettle();
         expect(gateway.calls, 1);
@@ -782,12 +785,60 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  test(
+    'a truncated reply offers local preview only for a structured timetable',
+    () async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final repository = _FakeRepository(database);
+      final gateway = _FakeGateway()
+        ..failure = const AgentException(
+          '模型回复不完整。',
+          code: 'truncated_proposal',
+        );
+      final container = ProviderContainer(
+        overrides: [
+          agentOwnerProvider.overrideWithValue('owner-a'),
+          agentOwnerGuardProvider.overrideWithValue((_) => true),
+          agentRepositoryProvider.overrideWithValue(repository),
+          agentGatewayProvider.overrideWithValue(gateway),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await repository.close();
+        await database.close();
+      });
+      final controller = container.read(agentInteractionProvider.notifier);
+      expect(await controller.send('未来七天共安排七小时学习'), isFalse);
+      expect(container.read(agentInteractionProvider).error, '模型回复不完整。');
+      controller.addAttachments(const [
+        AgentAttachment(name: '网页摘录', kind: '教务课表', text: '周一 高等数学'),
+      ]);
+      expect(await controller.send('提取课程'), isFalse);
+      expect(container.read(agentInteractionProvider).error, '模型回复不完整。');
+      controller.addAttachments(const [
+        AgentAttachment(
+          name: '教务网页课表',
+          kind: '教务课表',
+          text: '星期\t节次\t周次\t课程名称\t教室\t教师\n1\t1\t1-18周\t数学\tA101\t老师',
+        ),
+      ]);
+      expect(await controller.send('提取课程'), isFalse);
+      final failed = container.read(agentInteractionProvider);
+      expect(failed.error, contains('本地生成课表预览'));
+      expect(failed.attachments, hasLength(2));
+      expect(failed.pending, isNull);
+      expect(repository.applies, 0);
+    },
+  );
+
   testWidgets('failed request retains composer and locally added attachment', (
     tester,
   ) async {
     final database = AppDatabase.forTesting(NativeDatabase.memory());
     final repository = _FakeRepository(database);
-    final gateway = _FakeGateway()..fail = true;
+    final gateway = _FakeGateway()
+      ..failure = const AgentException('服务暂时不可用，请重试。');
     addTearDown(() async {
       await repository.close();
       await database.close();
@@ -825,13 +876,54 @@ void main() {
       ),
       findsOneWidget,
     );
-    gateway.fail = false;
+    gateway.failure = null;
     await tester.tap(find.byKey(const ValueKey('agent-send')));
     await tester.pumpAndSettle();
     expect(gateway.calls, 2);
     expect(repository.applies, 0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'a planning draft with a question becomes confirmable after an answer',
+    (tester) async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final repository = _FakeRepository(database);
+      const question = '哪天适合开始第一次复习？';
+      final gateway = _FakeGateway()..questions = const [question];
+      addTearDown(() async {
+        await repository.close();
+        await database.close();
+      });
+      await tester.pumpWidget(_host(repository, gateway));
+      await tester.pumpAndSettle();
+      final controller = ProviderScope.containerOf(
+        tester.element(find.byType(AgentPage)),
+      ).read(agentInteractionProvider.notifier);
+      final field = find.byKey(const ValueKey('agent-composer'));
+      final send = find.byKey(const ValueKey('agent-send'));
+      final confirm = find.byKey(const ValueKey('agent-confirm'));
+      await tester.enterText(field, '把七小时的复习安排到七天里');
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(find.text(question), findsOneWidget);
+      expect(find.textContaining('待补充的草稿'), findsOneWidget);
+      expect(confirm, findsNothing);
+      expect(await controller.apply(), isNull);
+      expect(repository.applies, 0);
+
+      gateway.questions = const [];
+      await tester.enterText(field, '周一开始');
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(confirm);
+      expect(repository.applies, 0);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(repository.applies, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets(
     'ordinary response never offers apply and preserves clarification material',
@@ -867,28 +959,85 @@ void main() {
     },
   );
 
-  testWidgets('phone composer remains visible above keyboard', (tester) async {
-    final database = AppDatabase.forTesting(NativeDatabase.memory());
-    final repository = _FakeRepository(database);
-    addTearDown(() async {
-      await repository.close();
-      await database.close();
-    });
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetViewInsets);
-    await tester.pumpWidget(_host(repository, _FakeGateway()));
-    await tester.pumpAndSettle();
-    expect(
-      tester.getRect(find.byKey(const ValueKey('agent-send'))).bottom,
-      lessThanOrEqualTo(544),
+  for (final (size, scale, keyboard) in [
+    (const Size(390, 844), 1.0, 328.0),
+    (const Size(360, 740), 2.0, 320.0),
+  ]) {
+    testWidgets(
+      'phone keeps conversation and composer usable at $size / $scale',
+      (tester) async {
+        final database = AppDatabase.forTesting(NativeDatabase.memory());
+        final repository = _FakeRepository(database);
+        final gateway = _FakeGateway();
+        repository.workspace = AgentWorkspace(
+          messages: [
+            AgentChatMessage(
+              role: 'assistant',
+              text: '明天想安排什么？',
+              createdAt: DateTime(2026),
+            ),
+          ],
+        );
+        addTearDown(() async {
+          await repository.close();
+          await database.close();
+        });
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = size;
+        tester.view.padding = const FakeViewPadding(top: 28, bottom: 16);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetViewInsets);
+        addTearDown(tester.view.resetPadding);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpWidget(_host(repository, gateway));
+        await tester.pumpAndSettle();
+        final field = find.byKey(const ValueKey('agent-composer'));
+        final send = find.byKey(const ValueKey('agent-send'));
+        final tools = find.byTooltip('对话工具');
+        final messages = find.byKey(const ValueKey('agent-messages'));
+        expect(find.text('目标与资料'), findsOneWidget);
+        expect(
+          tester.getSize(messages).height,
+          greaterThan(size.height * 0.55),
+        );
+        expect(tester.getSize(tools).width, greaterThanOrEqualTo(48));
+        expect(tester.getSize(send).height, greaterThanOrEqualTo(48));
+        await tester.enterText(field, '安排复习\n重点是第一章\n吃晚饭前完成');
+        tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        tester.view.padding = const FakeViewPadding(top: 28);
+        await tester.pumpAndSettle();
+        final messageRect = tester.getRect(messages);
+        final fieldRect = tester.getRect(field);
+        expect(
+          tester.getRect(send).bottom,
+          lessThanOrEqualTo(size.height - keyboard),
+        );
+        expect(messageRect.bottom, lessThanOrEqualTo(fieldRect.top));
+        expect(
+          messageRect.height,
+          greaterThan((size.height - keyboard) * 0.38),
+        );
+        expect(find.text('目标与资料'), findsNothing);
+        expect(find.byTooltip('收起键盘'), findsOneWidget);
+        expect(find.text('明天想安排什么？').hitTestable(), findsOneWidget);
+        await tester.tap(tools);
+        await tester.pumpAndSettle();
+        for (final name in ['添加附件', '智能导入课表', '临时有事', '反馈进度']) {
+          expect(find.text(name), findsOneWidget);
+        }
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        await tester.tap(send);
+        await tester.pumpAndSettle();
+        expect(gateway.calls, 1);
+        expect(repository.applies, 0);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
     );
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }
 
   test(
     'late response after owner changes cannot save reply or apply a proposal',
@@ -1144,7 +1293,7 @@ class _FakeRepository extends AgentRepository {
 }
 
 class _FakeGateway implements AgentGateway {
-  bool fail = false;
+  AgentException? failure;
   int calls = 0;
   Completer<AgentProposal>? completion;
   List<String> warnings = const [];
@@ -1165,7 +1314,7 @@ class _FakeGateway implements AgentGateway {
     List<AgentAttachment> attachments = const [],
   }) async {
     calls++;
-    if (fail) throw const AgentException('服务暂时不可用，请重试。');
+    if (failure case final error?) throw error;
     if (completion != null) return completion!.future;
     return AgentProposal(
       id: 'proposal-1',

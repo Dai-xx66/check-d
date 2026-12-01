@@ -59,6 +59,39 @@ void main() {
     },
   );
   test(
+    'an oversized stored reply still allows a follow-up planning request',
+    () async {
+      final original = '🐑' * 10000;
+      final history = [
+        AgentChatMessage(
+          role: 'assistant',
+          text: original,
+          createdAt: DateTime(2026, 11, 30),
+        ),
+      ];
+      final bridge = gateway(
+        MockClient((request) async {
+          final body = jsonDecode(request.body) as Map;
+          final text = (body['history'] as List).single['text'] as String;
+          expect(text.length, lessThanOrEqualTo(12000));
+          expect(text, startsWith('🐑'));
+          expect(text, contains('已省略'));
+          expect(utf8.decode(utf8.encode(text)), text);
+          return http.Response(
+            jsonEncode({'id': 'p2', 'reply': 'ok', 'contextRevision': 'r1'}),
+            200,
+          );
+        }),
+      );
+      await bridge.propose(
+        request: '请按七天安排',
+        context: context,
+        history: history,
+      );
+      expect(history.single.text, original);
+    },
+  );
+  test(
     'provider bodies and credentials never become user-facing errors',
     () async {
       final bridge = gateway(
@@ -103,7 +136,7 @@ void main() {
         ),
       );
       await expectLater(
-        bridge.propose(request: '导入课表', context: context, history: []),
+        bridge.propose(request: '未来七天共安排七小时学习', context: context, history: []),
         throwsA(
           isA<AgentException>()
               .having((e) => e.code, 'code', 'truncated_proposal')
@@ -111,10 +144,10 @@ void main() {
                 (e) => e.message,
                 'safe actionable error',
                 allOf(
-                  contains('回复不完整'),
+                  contains('完整方案'),
                   contains('本次没有写入'),
                   contains('分批'),
-                  contains('避免重复导入'),
+                  isNot(contains('课表')),
                   isNot(contains('private-provider-body')),
                 ),
               ),
@@ -122,6 +155,40 @@ void main() {
       );
     },
   );
+  for (final (code, guidance) in [
+    ('model_content_filtered', '调整表述'),
+    ('model_unavailable', '连接模型服务'),
+    ('invalid_model_reply', '无法识别'),
+  ]) {
+    test('$code is distinct from a truncated planning reply', () async {
+      final bridge = gateway(
+        MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'error': {'code': code, 'message': 'private-provider-body'},
+            }),
+            502,
+          ),
+        ),
+      );
+      await expectLater(
+        bridge.propose(request: '安排七小时', context: context, history: []),
+        throwsA(
+          isA<AgentException>()
+              .having((e) => e.code, 'code', code)
+              .having(
+                (e) => e.message,
+                'safe guidance',
+                allOf(
+                  contains(guidance),
+                  isNot(contains('课表')),
+                  isNot(contains('private-provider-body')),
+                ),
+              ),
+        ),
+      );
+    });
+  }
   test(
     'oversized attachment text fails before sending and leaves caller data intact',
     () async {

@@ -214,6 +214,9 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
     final schoolTimetables = state.attachments
         .where((item) => item.kind == '教务课表')
         .toList();
+    final hasStructuredTimetable = schoolTimetables.any(
+      (item) => item.text.contains('星期\t节次\t周次\t课程名称\t教室\t教师'),
+    );
     final attachments = schoolTimetables.isEmpty
         ? [...state.attachments]
         : schoolTimetables;
@@ -237,9 +240,7 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
         ),
       );
       if (!_current(generation, owner)) return false;
-      final localTerm =
-          schoolTimetables.length == 1 &&
-              schoolTimetables.single.text.contains('星期\t节次\t周次\t课程名称\t教室\t教师')
+      final localTerm = schoolTimetables.length == 1 && hasStructuredTimetable
           ? explicitSchoolTermFromTurns(_schoolImportUserTurns)
           : null;
       // A confirmed, structured timetable is deterministic data. Build a
@@ -272,9 +273,8 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
       if (!_current(generation, owner)) return false;
       AgentApplyResult? automaticResult;
       final automatic =
-          prepared.hasChanges &&
+          prepared.readyForConfirmation &&
           workspace.profile['autoApply'] == true &&
-          prepared.questions.isEmpty &&
           !prepared.operations.any(
             (operation) => operation.action.contains('course'),
           );
@@ -313,7 +313,15 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
       return true;
     } on Object catch (error) {
       if (_current(generation, owner)) {
-        state = state.copyWith(busy: false, error: _readable(error));
+        final message = _readable(error);
+        final offerLocalPreview =
+            hasStructuredTimetable &&
+            error is AgentException &&
+            error.code == 'truncated_proposal';
+        state = state.copyWith(
+          busy: false,
+          error: offerLocalPreview ? '$message\n也可以选择「本地生成课表预览」核对课程。' : message,
+        );
       }
       return false;
     }
@@ -412,7 +420,9 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
 
   Future<AgentApplyResult?> apply() async {
     final proposal = state.pending;
-    if (state.busy || proposal == null) return null;
+    if (state.busy || proposal == null || !proposal.readyForConfirmation) {
+      return null;
+    }
     final generation = _generation;
     final owner = ref.read(agentOwnerProvider);
     final repository = ref.read(agentRepositoryProvider);

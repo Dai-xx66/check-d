@@ -19,6 +19,17 @@ function fixture(overrides = {}) {
 }
 const request = (value = body(), headers = {}) => new Request('http://127.0.0.1/agent', { method: 'POST', body: value, headers });
 
+const choice = (finish_reason, content) => ({finish_reason, message:{content}});
+function scriptedModel(choices, overrides = {}) {
+  const requests = [];
+  const f = fixture({...overrides, fetcher:async (_url, options) => {
+    const next = choices[requests.length];
+    requests.push({body:JSON.parse(options.body), signal:options.signal});
+    return Response.json({choices:[next]});
+  }});
+  return {...f, requests};
+}
+
 test('valid authenticated reply is a proposal with unchanged revision and no provider secret', async () => {
   const f = fixture(); const res = await f.handler(request()); const result = await res.json();
   assert.equal(res.status, 200); assert.equal(result.contextRevision, 'r1'); assert.deepEqual(result.operations, []);
@@ -48,10 +59,125 @@ test('provider failure body is never reflected', async () => {
   const res = await f.handler(request()); const result = await res.text();
   assert.equal(res.status, 502); assert.equal(result.includes('test-provider-secret'), false); assert.equal(result.includes('private-user-content'), false);
 });
-test('abort, empty and truncated replies have safe actionable errors', async () => {
+test('abort and empty replies have safe actionable errors', async () => {
   const timed = fixture({ fetcher: async () => { throw new DOMException('secret', 'AbortError'); } }); assert.equal((await timed.handler(request())).status, 504);
-  for (const choice of [{ message: { content: '' } }, { finish_reason: 'length', message: { content: '{' } }]) {
-    const f = fixture({ fetcher: async () => Response.json({ choices: [choice] }) }); assert.equal((await f.handler(request())).status, 502);
+  const empty = scriptedModel([choice('stop','')]);
+  const res = await empty.handler(request());
+  assert.equal(res.status, 502);
+  assert.equal((await res.json()).error.code, 'empty_model_reply');
+  assert.equal(empty.requests.length, 1);
+});
+
+test('seven-day, seven-hour planning regenerates once from the original snapshot and returns one complete proposal', async () => {
+  const dates = Array.from({length:7}, (_, index) => `2026-12-0${index + 1}`);
+  const operations = dates.map((date, index) => ({
+    action:'create_task', data:{name:`概率论网课（第${index + 1}天）`, kind:'oneTime',
+      date, startMinute:1140, endMinute:1200, durationMinutes:60, standard:'看完当日内容并记下一个例题。'},
+  }));
+  const complete = {...reply, reply:'七天共420分钟，每天60分钟，请核对安排。', operations};
+  const discarded = JSON.stringify({...reply, operations:[{action:'archive_task',entityId:'discarded_partial_task',data:{}}]});
+  const f = scriptedModel([choice('length', discarded), choice('stop', JSON.stringify(complete))]);
+  const planning = body({
+    request:'七天完成预计七小时的概率论网课，帮我安排闲暇时间',
+    context:{revision:'weekly-snapshot', profile:{confirmedFrom:dates[0], confirmedThrough:dates.at(-1)},
+      calendarDays:dates.map(date => ({date, events:[]}))},
+    history:[{role:'user',text:'希望晚饭后学习。'}],
+  });
+  const res = await f.handler(request(planning));
+  const result = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(result.id, 'proposal1');
+  assert.equal(result.contextRevision, 'weekly-snapshot');
+  assert.deepEqual(result.operations, operations);
+  assert.deepEqual(result.questions, []);
+  assert.equal(result.operations.reduce((total, op) => total + op.data.durationMinutes, 0), 420);
+  assert.equal(f.reservations(), 1);
+  assert.equal(f.requests.length, 2);
+  const [first, retry] = f.requests;
+  assert.equal(first.signal, retry.signal);
+  assert.deepEqual(first.body.thinking, {type:'disabled'});
+  assert.deepEqual(retry.body.messages.slice(1), first.body.messages.slice(1));
+  const system = first.body.messages[0].content;
+  const retrySystem = retry.body.messages[0].content;
+  assert.match(system, /操作完整时必须返回 "questions":\[\]/);
+  assert.ok(retrySystem.startsWith(system));
+  assert.match(retrySystem.slice(system.length), /从头生成/);
+  assert.match(retrySystem.slice(system.length), /应用预览并确认写入，返回 "questions":\[\]/);
+  assert.equal(JSON.stringify(retry.body).includes('discarded_partial_task'), false);
+});
+
+test('missing timetable facts remain a clarification with zero operations', async () => {
+  const clarification = {
+    reply:'可先按每天60分钟分配。',
+    questions:['你已核对课表的日期覆盖哪几天？'], operations:[], warnings:[],
+  };
+  const f = scriptedModel([choice('stop', JSON.stringify(clarification))]);
+  const res = await f.handler(request(body({
+    request:'七天完成预计七小时的概率论网课，帮我安排闲暇时间',
+    context:{revision:'unconfirmed-week', profile:{confirmedFrom:null, confirmedThrough:null}},
+  })));
+  const result = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(f.requests.length, 1);
+  assert.match(f.requests[0].body.messages[0].content, /事实问题，此时返回 "operations":\[\]/);
+  assert.deepEqual(result.questions, clarification.questions);
+  assert.deepEqual(result.operations, []);
+});
+
+test('twice truncated, malformed, or forbidden regenerated operations produce only an error', async () => {
+  const protectedOp = {action:'update_task', entityId:'task', data:{completionStatus:'completed'}};
+  for (const [second, expected] of [
+    [choice('length', JSON.stringify(reply)), 'truncated_proposal'],
+    [choice('stop', '{"reply":'), 'invalid_proposal'],
+    [choice('stop', JSON.stringify({...reply, operations:[protectedOp]})), 'protected_field'],
+  ]) {
+    const f = scriptedModel([choice('length', '{"reply":'), second]);
+    const res = await f.handler(request());
+    const result = await res.json();
+    assert.equal(res.status, 502);
+    assert.deepEqual(Object.keys(result), ['error']);
+    assert.equal(result.error.code, expected);
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.reservations(), 1);
+  }
+});
+
+test('other finish reasons and refusals never retry or return an actionable fragment', async () => {
+  const fragment = JSON.stringify({...reply, operations:[{action:'archive_task', entityId:'task', data:{}}]});
+  for (const [end, expected] of [
+    [choice('aborted', fragment),'model_unavailable'],
+    [choice('insufficient_system_resource', fragment),'model_unavailable'],
+    [choice('content_filter', fragment),'model_content_filtered'],
+    [{finish_reason:'stop',message:{content:fragment,refusal:'private refusal'}},'model_content_filtered'],
+    [choice('tool_calls', fragment),'invalid_model_reply'],
+    [choice(undefined, fragment),'invalid_model_reply'],
+    [choice('stop', '{"reply":'),'invalid_proposal'],
+  ]) {
+    const f = scriptedModel([end]);
+    const res = await f.handler(request());
+    const result = await res.json();
+    assert.ok(res.status >= 400);
+    assert.deepEqual(Object.keys(result), ['error']);
+    assert.equal(result.error.code, expected);
+    assert.equal(f.requests.length, 1);
+  }
+});
+
+test('diagnostics and structured school imports keep their single-call behavior', async () => {
+  for (const value of [{mode:'diagnose'}, {attachments:[{name:'课表',kind:'教务课表',text:'示例',images:[]}]}]) {
+    const f = scriptedModel([choice('length', '{')]);
+    const res = await f.handler(request(body(value)));
+    assert.equal((await res.json()).error.code, 'truncated_proposal');
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0].body.thinking, undefined);
+  }
+});
+
+test('compatible endpoints and custom model names receive standard request fields', async () => {
+  for (const config of [{baseUrl:'https://compatible.example/v1'}, {model:'custom-model'}]) {
+    const f = scriptedModel([choice('stop',JSON.stringify(reply))], {config:{apiKey:'test', ...config}});
+    assert.equal((await f.handler(request())).status, 200);
+    assert.equal(f.requests[0].body.thinking, undefined);
   }
 });
 test('arbitrary actions, account ownership and timer facts cannot be proposed', () => {

@@ -17,6 +17,17 @@ abstract interface class AgentGateway {
   Future<String> diagnose();
 }
 
+// Stored replies may be longer than a history turn accepted by the gateway.
+String _historyText(String text) {
+  const limit = 12000;
+  const suffix = '\n[较长的历史消息已省略后文]';
+  if (text.length <= limit) return text;
+  var end = limit - suffix.length;
+  final lastUnit = text.codeUnitAt(end - 1);
+  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) end--;
+  return '${text.substring(0, end)}$suffix';
+}
+
 Map<String, Object?> _requestBody(
   String request,
   AgentContext context,
@@ -48,7 +59,7 @@ Map<String, Object?> _requestBody(
         .map(
           (m) => {
             'role': m.role == 'user' ? 'user' : 'assistant',
-            'text': m.text,
+            'text': _historyText(m.text),
           },
         )
         .toList(),
@@ -64,11 +75,12 @@ AgentException _safeError(Object? data, int status) {
     'model_not_configured' => '管理员尚未配置模型密钥。',
     'quota_exceeded' => '请求较频繁或今日额度已用完，请稍后再试。',
     'model_busy' => '模型服务繁忙，请稍后重试。',
+    'model_unavailable' => '暂时无法连接模型服务，请稍后重试。',
     'model_timeout' => '模型响应超时，请保留输入后重试。',
+    'model_content_filtered' => '模型未能返回这项内容，请调整表述后重试。',
     'origin_not_allowed' => '当前网页来源尚未被云端允许，请联系管理员。',
     'vision_unavailable' => '当前模型不支持图片，请先提取正文。',
-    'truncated_proposal' =>
-      '模型生成的方案过长，回复不完整，本次没有写入课程或计划。如果页面显示“本地生成课表预览”，可用它核对整学期课表；其他内容可分批重试，确认前请核对以避免重复导入。',
+    'truncated_proposal' => '模型回复过长，未能生成完整方案。本次没有写入任何安排。可以要求只列要点，或分批重试。',
     'model_reply_too_large' => '模型回复过大，未生成方案，本次没有写入课程或计划。请缩小范围后重试。',
     'invalid_proposal' ||
     'invalid_model_reply' ||

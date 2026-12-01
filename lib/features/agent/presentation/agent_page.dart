@@ -134,20 +134,47 @@ class _AgentPageState extends ConsumerState<AgentPage> {
     final workspace = ref.watch(agentWorkspaceProvider);
     final interaction = ref.watch(agentInteractionProvider);
     final local = ref.watch(agentUsesLocalGatewayProvider);
+    final size = MediaQuery.sizeOf(context);
+    final compact =
+        size.width < 600 || (size.width < 1000 && size.height < 500);
+    final keyboardOpen = compact && MediaQuery.viewInsetsOf(context).bottom > 0;
+    final chatNotices = _statusNotices(interaction);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('CheckD 智能体'),
+        toolbarHeight: compact ? 50 : null,
+        title: Text(
+          'CheckD 智能体',
+          style: compact
+              ? Theme.of(
+                  context,
+                ).appBarTheme.titleTextStyle?.copyWith(fontSize: 16)
+              : null,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
-          IconButton(
-            tooltip: '检查连接',
-            onPressed: interaction.busy
-                ? null
-                : () => ref.read(agentInteractionProvider.notifier).diagnose(),
-            icon: const Icon(Icons.wifi_tethering_rounded),
-          ),
+          if (keyboardOpen && _view == 0)
+            IconButton(
+              tooltip: '收起键盘',
+              onPressed: () => FocusScope.of(context).unfocus(),
+              icon: const Icon(Icons.keyboard_hide_outlined),
+            ),
+          if (!compact)
+            IconButton(
+              tooltip: '检查连接',
+              onPressed: interaction.busy
+                  ? null
+                  : () =>
+                        ref.read(agentInteractionProvider.notifier).diagnose(),
+              icon: const Icon(Icons.wifi_tethering_rounded),
+            ),
           PopupMenuButton<String>(
             tooltip: '智能体选项',
             onSelected: (value) async {
+              if (value == 'workbuddy') await _showWorkBuddyGuide();
+              if (value == 'connection') {
+                await ref.read(agentInteractionProvider.notifier).diagnose();
+              }
               if (value == 'profile') {
                 await _profile(workspace.value ?? const AgentWorkspace());
               }
@@ -155,9 +182,20 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                 await _clearConversation();
               }
             },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'profile', child: Text('作息与时间预算')),
-              PopupMenuItem(value: 'clear', child: Text('清空当前账号的对话')),
+            itemBuilder: (_) => [
+              if (compact) ...[
+                PopupMenuItem(
+                  value: 'connection',
+                  enabled: !interaction.busy,
+                  child: Text('检查连接 · ${local ? '本机联调' : '共享云端'}'),
+                ),
+                const PopupMenuItem(
+                  value: 'workbuddy',
+                  child: Text('在 WorkBuddy 使用 CheckD'),
+                ),
+              ],
+              const PopupMenuItem(value: 'profile', child: Text('作息与时间预算')),
+              const PopupMenuItem(value: 'clear', child: Text('清空当前账号的对话')),
             ],
           ),
           const SizedBox(width: 4),
@@ -208,7 +246,13 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                         ),
                       ],
                     )
-                  : _chat(value, interaction),
+                  : _chat(
+                      value,
+                      interaction,
+                      compact: compact,
+                      keyboardOpen: keyboardOpen,
+                      notices: compact ? chatNotices : const [],
+                    ),
             );
             return Center(
               child: ConstrainedBox(
@@ -218,110 +262,66 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: TextButton.icon(
-                                  onPressed: _showWorkBuddyGuide,
-                                  icon: const Icon(
-                                    Icons.extension_outlined,
-                                    size: 17,
+                      if (!compact)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: TextButton.icon(
+                                    onPressed: _showWorkBuddyGuide,
+                                    icon: const Icon(
+                                      Icons.extension_outlined,
+                                      size: 17,
+                                    ),
+                                    label: const Text('在 WorkBuddy 使用 CheckD'),
                                   ),
-                                  label: const Text('在 WorkBuddy 使用 CheckD'),
                                 ),
                               ),
+                              _Pill(
+                                local ? '本机联调' : '共享云端',
+                                color: AppColors.primaryStrong,
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (!keyboardOpen || _view != 0) ...[
+                        SegmentedButton<int>(
+                          showSelectedIcon: false,
+                          segments: [
+                            ButtonSegment(
+                              value: 0,
+                              icon: compactTabs
+                                  ? null
+                                  : const Icon(
+                                      Icons.chat_bubble_outline_rounded,
+                                    ),
+                              label: const Text('对话'),
                             ),
-                            _Pill(
-                              local ? '本机联调' : '共享云端',
-                              color: AppColors.primaryStrong,
+                            ButtonSegment(
+                              value: 1,
+                              icon: compactTabs
+                                  ? null
+                                  : const Icon(Icons.flag_outlined),
+                              label: const Text('目标与资料'),
+                            ),
+                            ButtonSegment(
+                              value: 2,
+                              icon: compactTabs
+                                  ? null
+                                  : const Icon(Icons.history_rounded),
+                              label: const Text('变更记录'),
                             ),
                           ],
+                          selected: {_view},
+                          onSelectionChanged: (values) =>
+                              setState(() => _view = values.first),
                         ),
-                      ),
-                      SegmentedButton<int>(
-                        showSelectedIcon: false,
-                        segments: [
-                          ButtonSegment(
-                            value: 0,
-                            icon: compactTabs
-                                ? null
-                                : const Icon(Icons.chat_bubble_outline_rounded),
-                            label: const Text('对话'),
-                          ),
-                          ButtonSegment(
-                            value: 1,
-                            icon: compactTabs
-                                ? null
-                                : const Icon(Icons.flag_outlined),
-                            label: const Text('目标与资料'),
-                          ),
-                          ButtonSegment(
-                            value: 2,
-                            icon: compactTabs
-                                ? null
-                                : const Icon(Icons.history_rounded),
-                            label: const Text('变更记录'),
-                          ),
-                        ],
-                        selected: {_view},
-                        onSelectionChanged: (values) =>
-                            setState(() => _view = values.first),
-                      ),
-                      const SizedBox(height: 12),
-                      if (interaction.connection case final connection?)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: _Notice(
-                            connection,
-                            icon: Icons.check_circle_outline_rounded,
-                            color: AppColors.accentMint,
-                          ),
-                        ),
-                      if (interaction.error case final error? when _view != 0)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: _Notice(
-                            error,
-                            icon: Icons.info_outline_rounded,
-                            color: AppColors.red,
-                          ),
-                        ),
-                      if (interaction.appliedSummary case final summary?)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: CheckDSurface(
-                            level: CheckDSurfaceLevel.glassSoft,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(child: Text('已应用：$summary')),
-                                TextButton(
-                                  onPressed: interaction.busy
-                                      ? null
-                                      : () async {
-                                          final result = await ref
-                                              .read(
-                                                agentInteractionProvider
-                                                    .notifier,
-                                              )
-                                              .undo();
-                                          if (result != null && mounted) {
-                                            _snack(result.summary);
-                                          }
-                                        },
-                                  child: const Text('撤销上次修改'),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
+                        SizedBox(height: compact ? 6 : 12),
+                      ],
+                      if (!compact || _view != 0) ...chatNotices,
                       Expanded(child: content),
                     ],
                   ),
@@ -334,10 +334,60 @@ class _AgentPageState extends ConsumerState<AgentPage> {
     );
   }
 
+  List<Widget> _statusNotices(AgentInteractionState interaction) => [
+    if (interaction.connection case final connection?)
+      Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: _Notice(
+          connection,
+          icon: Icons.check_circle_outline_rounded,
+          color: AppColors.accentMint,
+        ),
+      ),
+    if (interaction.error case final error? when _view != 0)
+      Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: _Notice(
+          error,
+          icon: Icons.info_outline_rounded,
+          color: AppColors.red,
+        ),
+      ),
+    if (interaction.appliedSummary case final summary?)
+      Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: CheckDSurface(
+          level: CheckDSurfaceLevel.glassSoft,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            children: [
+              Expanded(child: Text('已应用：$summary')),
+              TextButton(
+                onPressed: interaction.busy
+                    ? null
+                    : () async {
+                        final result = await ref
+                            .read(agentInteractionProvider.notifier)
+                            .undo();
+                        if (result != null && mounted) {
+                          _snack(result.summary);
+                        }
+                      },
+                child: const Text('撤销上次修改'),
+              ),
+            ],
+          ),
+        ),
+      ),
+  ];
+
   Widget _chat(
     AgentWorkspace workspace,
     AgentInteractionState interaction, {
     bool showFeedback = true,
+    bool compact = false,
+    bool keyboardOpen = false,
+    List<Widget> notices = const [],
   }) => Column(
     children: [
       Expanded(
@@ -345,15 +395,17 @@ class _AgentPageState extends ConsumerState<AgentPage> {
           level: CheckDSurfaceLevel.glassSoft,
           child: ListView(
             controller: _scroll,
-            padding: const EdgeInsets.all(16),
+            key: const ValueKey('agent-messages'),
+            padding: EdgeInsets.all(compact ? 10 : 16),
             children: [
+              ...notices,
               if (workspace.messages.isEmpty) ...[
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    const CheckDSheep(
+                    CheckDSheep(
                       state: SheepState.idle,
-                      size: 74,
+                      size: compact ? 40 : 74,
                       framed: false,
                     ),
                     const SizedBox(width: 10),
@@ -363,37 +415,45 @@ class _AgentPageState extends ConsumerState<AgentPage> {
                         children: [
                           Text(
                             '先说说，你想完成什么？',
-                            style: Theme.of(context).textTheme.titleMedium,
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(fontSize: compact ? 15 : null),
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            '我会结合你的课程和已有安排。涉及修改时，先给你看清楚再执行。',
-                            style: TextStyle(
-                              color: AppColors.muted,
-                              height: 1.5,
+                          if (!keyboardOpen) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              compact
+                                  ? '修改日程前，会先请你确认。'
+                                  : '我会结合你的课程和已有安排。涉及修改时，先给你看清楚再执行。',
+                              style: TextStyle(
+                                color: AppColors.muted,
+                                height: 1.5,
+                              ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 18),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _suggestion('根据课表安排本周学习'),
-                    _suggestion('总结本周的真实进度'),
-                    _suggestion('帮我修改一项任务'),
-                  ],
-                ),
-                const SizedBox(height: 12),
+                if (!keyboardOpen) ...[
+                  SizedBox(height: compact ? 8 : 18),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _suggestion('根据课表安排本周学习'),
+                      _suggestion('总结本周的真实进度'),
+                      _suggestion('帮我修改一项任务'),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
               ],
               for (final message in workspace.messages)
-                _MessageBubble(message: message),
+                _MessageBubble(message: message, compact: compact),
               if (interaction.error case final error?)
                 _MessageBubble(
+                  compact: compact,
                   message: AgentChatMessage(
                     role: 'assistant',
                     text: error,
@@ -433,8 +493,13 @@ class _AgentPageState extends ConsumerState<AgentPage> {
           ),
         ),
       ),
-      const SizedBox(height: 10),
-      _composerPanel(interaction, showFeedback: showFeedback),
+      SizedBox(height: compact ? 4 : 10),
+      _composerPanel(
+        interaction,
+        showFeedback: showFeedback,
+        compact: compact,
+        keyboardOpen: keyboardOpen,
+      ),
     ],
   );
 
@@ -449,6 +514,8 @@ class _AgentPageState extends ConsumerState<AgentPage> {
   Widget _composerPanel(
     AgentInteractionState interaction, {
     required bool showFeedback,
+    required bool compact,
+    required bool keyboardOpen,
   }) {
     final hasSchoolTimetable = interaction.attachments.any(
       (item) => item.kind == '教务课表',
@@ -457,135 +524,252 @@ class _AgentPageState extends ConsumerState<AgentPage> {
       (item) =>
           item.kind == '教务课表' && item.text.contains('星期\t节次\t周次\t课程名称\t教室\t教师'),
     );
+    final available = !interaction.busy && !_readingAttachment;
+    final canExtract = hasSchoolTimetable && interaction.pending == null;
+    final canPreview = hasStructuredTimetable && interaction.pending == null;
+    final chips = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (var i = 0; i < interaction.attachments.length; i++)
+          InputChip(
+            label: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 180),
+              child: Text(
+                interaction.attachments[i].name,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            avatar: Icon(
+              interaction.attachments[i].images.isEmpty
+                  ? Icons.description_outlined
+                  : Icons.image_outlined,
+              size: 18,
+            ),
+            onPressed: () => _previewAttachment(interaction.attachments[i]),
+            onDeleted: interaction.busy
+                ? null
+                : () => ref
+                      .read(agentInteractionProvider.notifier)
+                      .removeAttachment(i),
+            deleteButtonTooltipMessage: '移除附件',
+          ),
+      ],
+    );
+    final field = TextField(
+      key: const ValueKey('agent-composer'),
+      controller: _composer,
+      enabled: !interaction.busy,
+      style: compact
+          ? Theme.of(
+              context,
+            ).textTheme.bodyLarge?.copyWith(fontSize: 15, height: 1.35)
+          : null,
+      textAlignVertical: compact ? TextAlignVertical.center : null,
+      minLines: 1,
+      maxLines: keyboardOpen
+          ? 2
+          : compact
+          ? 3
+          : 4,
+      maxLength: 12000,
+      textCapitalization: TextCapitalization.sentences,
+      decoration: InputDecoration(
+        labelText: compact ? null : '想安排、查询或修改什么？',
+        hintText: compact ? '输入消息' : '例如：今晚临时有事，把未完成的学习往后调整',
+        constraints: compact ? const BoxConstraints(minHeight: 48) : null,
+        isDense: compact ? true : null,
+        contentPadding: compact
+            ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+            : null,
+        counterText: '',
+        border: const OutlineInputBorder(),
+      ),
+    );
+    final send = ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _composer,
+      builder: (context, value, _) {
+        final empty = value.text.trim().isEmpty;
+        final label = hasSchoolTimetable ? '发送补充信息' : '发送';
+        if (compact) {
+          final extract = canExtract && empty;
+          final enabled = available && (extract || !empty);
+          return IconButton.filled(
+            key: const ValueKey('agent-send'),
+            tooltip: extract ? 'AI 提取课程' : label,
+            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+            onPressed: !enabled
+                ? null
+                : extract
+                ? _extractSchoolCourses
+                : _send,
+            icon: Icon(
+              extract
+                  ? Icons.auto_awesome_outlined
+                  : Icons.arrow_upward_rounded,
+              color: enabled ? Theme.of(context).colorScheme.onPrimary : null,
+            ),
+          );
+        }
+        if (hasSchoolTimetable && empty) return const SizedBox.shrink();
+        return FilledButton.icon(
+          key: const ValueKey('agent-send'),
+          onPressed: available ? _send : null,
+          icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+          label: Text(label),
+        );
+      },
+    );
+    final shortcuts = <({String label, IconData icon, VoidCallback action})>[
+      (label: '智能导入课表', icon: Icons.school_outlined, action: _school),
+      (label: '临时有事', icon: Icons.event_busy_outlined, action: _busyPeriod),
+      if (showFeedback)
+        (label: '反馈进度', icon: Icons.edit_note_rounded, action: _feedback),
+    ];
+    final reading = const SizedBox.square(
+      dimension: 20,
+      child: CircularProgressIndicator(strokeWidth: 2),
+    );
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: EdgeInsets.only(bottom: compact ? 4 : 8),
       child: CheckDSurface(
         level: CheckDSurfaceLevel.raised,
-        padding: const EdgeInsets.all(12),
+        padding: EdgeInsets.all(compact ? 4 : 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
             if (interaction.attachments.isNotEmpty) ...[
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
+              if (compact)
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: chips,
+                )
+              else
+                chips,
+              SizedBox(height: compact ? 2 : 8),
+            ],
+            if (compact && !keyboardOpen)
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    if (canPreview)
+                      TextButton.icon(
+                        key: const ValueKey('local-school-preview'),
+                        onPressed: available ? _localSchoolPreview : null,
+                        icon: const Icon(Icons.fact_check_outlined, size: 18),
+                        label: const Text('本地生成课表预览'),
+                      ),
+                    if (canExtract)
+                      TextButton.icon(
+                        onPressed: available ? _extractSchoolCourses : null,
+                        icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                        label: const Text('AI 提取课程'),
+                      )
+                    else
+                      TextButton.icon(
+                        onPressed: interaction.busy ? null : _school,
+                        icon: const Icon(Icons.school_outlined, size: 18),
+                        label: const Text('智能导入课表'),
+                      ),
+                    if (!canPreview)
+                      TextButton.icon(
+                        onPressed: _showWorkBuddyGuide,
+                        icon: const Icon(Icons.extension_outlined, size: 18),
+                        label: const Text('WorkBuddy 指南'),
+                      ),
+                  ],
+                ),
+              ),
+            if (compact)
+              Row(
                 children: [
-                  for (var i = 0; i < interaction.attachments.length; i++)
-                    InputChip(
-                      label: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 180),
-                        child: Text(
-                          interaction.attachments[i].name,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      avatar: Icon(
-                        interaction.attachments[i].images.isEmpty
-                            ? Icons.description_outlined
-                            : Icons.image_outlined,
-                        size: 18,
-                      ),
-                      onPressed: () =>
-                          _previewAttachment(interaction.attachments[i]),
-                      onDeleted: interaction.busy
-                          ? null
-                          : () => ref
-                                .read(agentInteractionProvider.notifier)
-                                .removeAttachment(i),
-                      deleteButtonTooltipMessage: '移除附件',
+                  PopupMenuButton<VoidCallback>(
+                    tooltip: '对话工具',
+                    constraints: const BoxConstraints(
+                      minWidth: 190,
+                      maxWidth: 310,
                     ),
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    icon: _readingAttachment
+                        ? reading
+                        : const Icon(Icons.add_rounded),
+                    enabled: available,
+                    onSelected: (action) => action(),
+                    itemBuilder: (_) => [
+                      _toolItem(
+                        '添加附件',
+                        Icons.attach_file_rounded,
+                        _pickAttachments,
+                      ),
+                      for (final tool in shortcuts)
+                        _toolItem(tool.label, tool.icon, tool.action),
+                      if (canExtract)
+                        _toolItem(
+                          'AI 提取课程',
+                          Icons.auto_awesome_outlined,
+                          _extractSchoolCourses,
+                        ),
+                      if (canPreview)
+                        _toolItem(
+                          '本地生成课表预览',
+                          Icons.fact_check_outlined,
+                          _localSchoolPreview,
+                        ),
+                    ],
+                  ),
+                  Expanded(
+                    child: Semantics(label: '消息', child: field),
+                  ),
+                  send,
+                ],
+              )
+            else ...[
+              field,
+              const SizedBox(height: 6),
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 4,
+                runSpacing: 2,
+                children: [
+                  IconButton(
+                    tooltip: '添加附件',
+                    onPressed: available ? _pickAttachments : null,
+                    icon: _readingAttachment
+                        ? reading
+                        : const Icon(Icons.attach_file_rounded),
+                  ),
+                  for (final tool in shortcuts)
+                    TextButton.icon(
+                      onPressed: interaction.busy ? null : tool.action,
+                      icon: Icon(tool.icon, size: 18),
+                      label: Text(tool.label),
+                    ),
+                  if (canExtract)
+                    FilledButton.icon(
+                      onPressed: available ? _extractSchoolCourses : null,
+                      icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                      label: const Text('AI 提取课程'),
+                    ),
+                  if (canPreview)
+                    OutlinedButton.icon(
+                      key: const ValueKey('local-school-preview'),
+                      onPressed: available ? _localSchoolPreview : null,
+                      icon: const Icon(Icons.fact_check_outlined, size: 18),
+                      label: const Text('本地生成课表预览'),
+                    ),
+                  send,
                 ],
               ),
-              const SizedBox(height: 8),
             ],
-            TextField(
-              key: const ValueKey('agent-composer'),
-              controller: _composer,
-              enabled: !interaction.busy,
-              minLines: 1,
-              maxLines: 4,
-              maxLength: 12000,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(
-                labelText: '想安排、查询或修改什么？',
-                hintText: '例如：今晚临时有事，把未完成的学习往后调整',
-                counterText: '',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 4,
-              runSpacing: 2,
-              children: [
-                IconButton(
-                  tooltip: '添加附件',
-                  onPressed: interaction.busy || _readingAttachment
-                      ? null
-                      : _pickAttachments,
-                  icon: _readingAttachment
-                      ? const SizedBox.square(
-                          dimension: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.attach_file_rounded),
-                ),
-                TextButton.icon(
-                  onPressed: interaction.busy ? null : _school,
-                  icon: const Icon(Icons.school_outlined, size: 18),
-                  label: const Text('智能导入课表'),
-                ),
-                TextButton.icon(
-                  onPressed: interaction.busy ? null : _busyPeriod,
-                  icon: const Icon(Icons.event_busy_outlined, size: 18),
-                  label: const Text('临时有事'),
-                ),
-                if (showFeedback)
-                  TextButton.icon(
-                    onPressed: interaction.busy ? null : _feedback,
-                    icon: const Icon(Icons.edit_note_rounded, size: 19),
-                    label: const Text('反馈进度'),
-                  ),
-                if (hasSchoolTimetable && interaction.pending == null)
-                  FilledButton.icon(
-                    onPressed: interaction.busy || _readingAttachment
-                        ? null
-                        : _extractSchoolCourses,
-                    icon: const Icon(Icons.auto_awesome_outlined, size: 18),
-                    label: const Text('AI 提取课程'),
-                  ),
-                if (hasStructuredTimetable && interaction.pending == null)
-                  OutlinedButton.icon(
-                    key: const ValueKey('local-school-preview'),
-                    onPressed: interaction.busy || _readingAttachment
-                        ? null
-                        : _localSchoolPreview,
-                    icon: const Icon(Icons.fact_check_outlined, size: 18),
-                    label: const Text('本地生成课表预览'),
-                  ),
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: _composer,
-                  builder: (context, value, _) {
-                    if (hasSchoolTimetable && value.text.trim().isEmpty) {
-                      return const SizedBox.shrink();
-                    }
-                    return FilledButton.icon(
-                      key: const ValueKey('agent-send'),
-                      onPressed: interaction.busy || _readingAttachment
-                          ? null
-                          : _send,
-                      icon: const Icon(Icons.arrow_upward_rounded, size: 18),
-                      label: Text(hasSchoolTimetable ? '发送补充信息' : '发送'),
-                    );
-                  },
-                ),
-              ],
-            ),
-            if (interaction.attachments.isNotEmpty)
+            if (interaction.attachments.isNotEmpty && !keyboardOpen)
               Text(
-                '附件先在本机解析，发送才上传；点附件查看提取内容、页数与截断说明。',
+                compact
+                    ? '点附件可预览，发送时才上传。'
+                    : '附件先在本机解析，发送才上传；点附件查看提取内容、页数与截断说明。',
                 style: TextStyle(fontSize: 12, color: AppColors.muted),
               ),
           ],
@@ -594,69 +778,93 @@ class _AgentPageState extends ConsumerState<AgentPage> {
     );
   }
 
-  Widget _proposal(AgentProposal proposal, AgentInteractionState interaction) =>
-      CheckDSurface(
-        level: CheckDSurfaceLevel.glassActive,
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+  PopupMenuItem<VoidCallback> _toolItem(
+    String label,
+    IconData icon,
+    VoidCallback action, {
+    Key? key,
+  }) => PopupMenuItem<VoidCallback>(
+    key: key,
+    value: action,
+    child: Row(
+      children: [
+        Icon(icon, size: 20),
+        const SizedBox(width: 12),
+        Flexible(child: Text(label)),
+      ],
+    ),
+  );
+
+  Widget _proposal(
+    AgentProposal proposal,
+    AgentInteractionState interaction,
+  ) => CheckDSurface(
+    level: CheckDSurfaceLevel.glassActive,
+    padding: const EdgeInsets.all(14),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
           children: [
-            Row(
-              children: [
-                Icon(Icons.fact_check_outlined, color: AppColors.primaryStrong),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '待确认的改动 · ${proposal.operations.length} 项',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            const Text('以下改动尚未执行。确认后才会更新你的 CheckD 数据。'),
-            for (final warning in proposal.warnings)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(warning, style: TextStyle(color: AppColors.orange)),
+            Icon(Icons.fact_check_outlined, color: AppColors.primaryStrong),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '${proposal.readyForConfirmation ? '待确认的改动' : '待补充的草稿'} · ${proposal.operations.length} 项',
+                style: const TextStyle(fontWeight: FontWeight.w800),
               ),
-            const SizedBox(height: 10),
-            for (final operation in proposal.operations)
-              _OperationPreview(
-                operation: operation,
-                names: interaction.entityNames,
-              ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  key: const ValueKey('agent-confirm'),
-                  onPressed: interaction.busy
-                      ? null
-                      : () async {
-                          final result = await ref
-                              .read(agentInteractionProvider.notifier)
-                              .apply();
-                          if (result != null && mounted) _snack(result.summary);
-                        },
-                  icon: const Icon(Icons.check_rounded),
-                  label: const Text('确认应用这些改动'),
-                ),
-                TextButton(
-                  onPressed: interaction.busy
-                      ? null
-                      : ref
-                            .read(agentInteractionProvider.notifier)
-                            .dismissProposal,
-                  child: const Text('暂不应用'),
-                ),
-              ],
             ),
           ],
         ),
-      );
+        const SizedBox(height: 8),
+        Text(
+          proposal.readyForConfirmation
+              ? '以下改动尚未执行。确认后才会更新你的 CheckD 数据。'
+              : '请在输入框回答问题，小羊会据此更新草稿。',
+        ),
+        for (final warning in proposal.warnings)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(warning, style: TextStyle(color: AppColors.orange)),
+          ),
+        const SizedBox(height: 10),
+        for (final operation in proposal.operations)
+          _OperationPreview(
+            operation: operation,
+            names: interaction.entityNames,
+          ),
+        const SizedBox(height: 10),
+        if (proposal.questions.isNotEmpty)
+          SelectableText(proposal.questions.join('\n')),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (proposal.readyForConfirmation)
+              FilledButton.icon(
+                key: const ValueKey('agent-confirm'),
+                onPressed: interaction.busy
+                    ? null
+                    : () async {
+                        final result = await ref
+                            .read(agentInteractionProvider.notifier)
+                            .apply();
+                        if (result != null && mounted) _snack(result.summary);
+                      },
+                icon: const Icon(Icons.check_rounded),
+                label: const Text('确认应用这些改动'),
+              ),
+            TextButton(
+              onPressed: interaction.busy
+                  ? null
+                  : ref.read(agentInteractionProvider.notifier).dismissProposal,
+              child: Text(proposal.readyForConfirmation ? '暂不应用' : '关闭草稿'),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
 
   Widget _resources(
     AgentWorkspace workspace, {
@@ -1806,13 +2014,14 @@ class _Notice extends StatelessWidget {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message});
+  const _MessageBubble({required this.message, required this.compact});
   final AgentChatMessage message;
+  final bool compact;
   @override
   Widget build(BuildContext context) {
     final user = message.role == 'user';
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: EdgeInsets.only(bottom: compact ? 8 : 12),
       child: Align(
         alignment: user ? Alignment.centerRight : Alignment.centerLeft,
         child: FractionallySizedBox(
@@ -1820,7 +2029,7 @@ class _MessageBubble extends StatelessWidget {
           child: CheckDSurface(
             level: user ? CheckDSurfaceLevel.raised : CheckDSurfaceLevel.plain,
             color: user ? AppColors.primary.withValues(alpha: .08) : null,
-            padding: const EdgeInsets.all(13),
+            padding: EdgeInsets.all(compact ? 10 : 13),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1832,10 +2041,14 @@ class _MessageBubble extends StatelessWidget {
                     color: AppColors.primaryStrong,
                   ),
                 ),
-                const SizedBox(height: 7),
+                SizedBox(height: compact ? 4 : 7),
                 SelectableText(
                   message.text,
-                  style: TextStyle(color: AppColors.ink, height: 1.6),
+                  style: TextStyle(
+                    color: AppColors.ink,
+                    fontSize: compact ? 14 : null,
+                    height: compact ? 1.4 : 1.6,
+                  ),
                 ),
               ],
             ),

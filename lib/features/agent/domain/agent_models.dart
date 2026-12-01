@@ -69,6 +69,7 @@ class AgentProposal {
   final List<AgentOperation> operations;
   final List<String> questions, warnings;
   bool get hasChanges => operations.isNotEmpty;
+  bool get readyForConfirmation => hasChanges && questions.isEmpty;
 
   factory AgentProposal.fromJson(Map<String, dynamic> json) {
     final operations = json['operations'] as List? ?? const [];

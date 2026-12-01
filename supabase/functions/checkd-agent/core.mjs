@@ -1,4 +1,4 @@
-import { checkdAgentPrompt, promptVersion } from './prompt.mjs';
+import { checkdAgentPrompt, compactRetryPrompt, promptVersion } from './prompt.mjs';
 
 export const actions = new Set(['create_task','update_task','archive_task','reschedule_task',
   'create_course','update_course','archive_course','update_course_day','create_plan','update_plan','archive_plan',
@@ -89,13 +89,41 @@ export function parseProposal(content,{revision,id}) {
   return {id,reply:value.reply,contextRevision:revision,operations,questions,warnings};
 }
 
-export function buildModelRequest(input,{model,now}) {
+export function buildModelRequest(input,{model,now,disableThinking=false}) {
   const context={...input.context,now:new Date(now.getTime()+8*3600000).toISOString().replace('Z','+08:00'),timezone:'Asia/Shanghai'};
   const text=JSON.stringify({request:input.request,context,attachments:input.attachments.map(a=>({name:a.name,kind:a.kind,text:a.text,note:a.note??'',imageCount:a.images.length}))});
   const images=input.attachments.flatMap(a=>a.images);
   return {model,temperature:0.2,max_tokens:6000,response_format:{type:'json_object'},stream:false,
+    ...(disableThinking ? {thinking:{type:'disabled'}} : {}),
     messages:[{role:'system',content:checkdAgentPrompt},...input.history.map(m=>({role:m.role,content:m.text})),
       {role:'user',content:images.length?[{type:'text',text},...images.map(url=>({type:'image_url',image_url:{url,detail:'high'}}))]:text}]};
+}
+
+async function requestModelChoice(endpoint, modelRequest, {apiKey, fetcher, signal}) {
+  const upstream = await fetcher(endpoint, {
+    method:'POST',
+    headers:{'content-type':'application/json', authorization:'Bearer ' + apiKey},
+    body:JSON.stringify(modelRequest),
+    signal,
+  });
+  // A provider error body can echo private inputs. Only expose our own messages.
+  if (!upstream.ok) {
+    void upstream.body?.cancel().catch(() => {});
+    if (upstream.status === 429) fail('model_busy','模型服务繁忙，请稍后重试。',429);
+    fail('model_unavailable','模型服务暂不可用，请管理员检查配置。',502);
+  }
+  const payload = await readModelPayload(upstream, signal);
+  const choice = payload?.choices?.[0];
+  if (choice?.message?.refusal || choice?.finish_reason === 'content_filter') {
+    fail('model_content_filtered','模型未能返回这项内容，请调整表述后重试。',422);
+  }
+  if (['insufficient_system_resource','aborted'].includes(choice?.finish_reason)) {
+    fail('model_unavailable','模型服务中断，请稍后重试。',502);
+  }
+  if (!['stop','length'].includes(choice?.finish_reason)) {
+    fail('invalid_model_reply','模型未返回完整的回答，请重试。',502);
+  }
+  return choice;
 }
 
 export function createAgentHandler({config,authenticate,reserveQuota,fetcher=fetch,clock=()=>new Date(),newId=()=>crypto.randomUUID()}) {
@@ -127,24 +155,37 @@ export function createAgentHandler({config,authenticate,reserveQuota,fetcher=fet
       if (!await reserveQuota(user.id,request)) fail('quota_exceeded','请求较频繁或今日额度已用完，请稍后再试。',429);
       const endpoint=target.href.replace(/\/$/,'').replace(/\/chat\/completions$/,'')+'/chat/completions';
       const abort=new AbortController();const timeout=setTimeout(()=>abort.abort(),config.timeoutMs??90000);
-      let payload;
+      let content;
       try {
-        const upstream=await fetcher(endpoint,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+config.apiKey},body:JSON.stringify(buildModelRequest(input,{model,now:clock()})),signal:abort.signal});
-        // Never relay a provider body: it may echo credentials or private inputs.
-        if (!upstream.ok) {
-          void upstream.body?.cancel().catch(() => {});
-          fail(upstream.status===429?'model_busy':'model_unavailable',upstream.status===429?'模型服务繁忙，请稍后重试。':'模型服务暂不可用，请管理员检查配置。',upstream.status===429?429:502);
+        const generalRequest = input.mode !== 'diagnose' &&
+          !input.attachments.some(item => item.kind === '教务课表');
+        // Native DeepSeek models otherwise default to thinking mode. Keep the
+        // output budget for the proposal. Other compatible endpoints may reject
+        // provider-specific options.
+        const disableThinking = generalRequest && target.origin === 'https://api.deepseek.com' &&
+          ['deepseek-flash','deepseek-v4-pro'].includes(model);
+        const modelRequest = buildModelRequest(input, {model, now:clock(), disableThinking});
+        const options = {apiKey:config.apiKey, fetcher, signal:abort.signal};
+        let choice = await requestModelChoice(endpoint, modelRequest, options);
+        if (choice.finish_reason === 'length' && generalRequest) {
+          // Regenerate from the original snapshot under the same deadline and
+          // quota reservation. No part of the interrupted answer is replayed.
+          const retryRequest = {...modelRequest, messages:[
+            {role:'system', content:checkdAgentPrompt + '\n' + compactRetryPrompt},
+            ...modelRequest.messages.slice(1),
+          ]};
+          choice = await requestModelChoice(endpoint, retryRequest, options);
         }
-        // The deadline covers response-body streaming too, not only headers.
-        payload=await readModelPayload(upstream, abort.signal);
+        if (choice.finish_reason === 'length') {
+          fail('truncated_proposal','模型回复超过长度限制，本次没有生成完整方案。',502);
+        }
+        content = choice.message?.content;
       } catch(error) {
         if(error instanceof GatewayError) throw error;
         if(error?.name==='AbortError') fail('model_timeout','模型响应超时，请保留输入后重试。',504);
         fail('model_unavailable','暂时无法连接模型服务，请稍后重试。',502);
       } finally {clearTimeout(timeout);}
-      const choice=payload?.choices?.[0];
-      if (choice?.finish_reason==='length') fail('truncated_proposal','模型回复被截断，未修改数据。请缩小计划范围后重试。',502);
-      const proposal=parseProposal(choice?.message?.content,{revision:input.context.revision,id:newId()});
+      const proposal=parseProposal(content,{revision:input.context.revision,id:newId()});
       return response({...proposal,promptVersion});
     } catch(error) {
       if (error instanceof GatewayError) return response({error:{code:error.code,message:error.message}},error.status);
