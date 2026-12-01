@@ -91,7 +91,7 @@ class TimeEntry {
     required this.durationSeconds,
     required this.running,
   });
-  final String taskId;
+  final String? taskId;
   final String? tagId;
   final DateTime start;
   final DateTime? end;

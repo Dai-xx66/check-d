@@ -116,4 +116,36 @@ void main() {
     expect(task.readNullable<String>('tag_id'), null);
     expect(await database.select(database.tagRecords).get(), isEmpty);
   });
+
+  test(
+    'v21 timer history gains the ordinary flag without rewriting tags',
+    () async {
+      await database.close();
+      database = AppDatabase.forTesting(
+        NativeDatabase.memory(
+          setup: (db) {
+            db.execute('''
+            CREATE TABLE timer_session_records (
+              id TEXT PRIMARY KEY, tag_id TEXT, duration_seconds INTEGER
+            )
+          ''');
+            db.execute(
+              "INSERT INTO timer_session_records VALUES ('old', 'temporary', 720)",
+            );
+            db.execute('PRAGMA user_version = 21');
+          },
+        ),
+      );
+
+      final record = await database
+          .customSelect(
+            'SELECT id, tag_id, duration_seconds, is_temporary FROM timer_session_records',
+          )
+          .getSingle();
+      expect(record.read<String>('id'), 'old');
+      expect(record.read<String>('tag_id'), 'temporary');
+      expect(record.read<int>('duration_seconds'), 720);
+      expect(record.read<int>('is_temporary'), 0);
+    },
+  );
 }

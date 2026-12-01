@@ -5,15 +5,17 @@
 | 版本 | v1-freeze-candidate（2026-11-26） |
 | 主责 | M1（数据结构 / 存储契约） |
 | 待确认 | M2（画像与事件语义、客户端消费）、M3（服务端约束与端到端验收）、M0（拍板冻结） |
-| 状态 | **契约冻结候选，尚未在任何真实库执行**（三张表不存在，M3 11-26 14:1x 只读探测 PGRST205） |
+| 状态 | **契约冻结候选**。偏好 RPC 已通过本机隔离 Auth/REST 验收，正式环境与整套迁移的验收状态见 §8 |
 | 对应 | 任务书 §6 共享协议 v1；M0 11-26 14:35 联合收口任务单第二节 |
 
 ## 0. 怎么读
 
+M0 于 2026-11-29 22:14 冻结的业务状态、临时计时和历史值口径见 [Stage 04 客户端冻结补充](stage04-shared-contract-v1-client-freeze.md)。本文的旧 RPC 示例与测试结果对应原偏好迁移，新增服务端字段以 M1 的冻结实现为准。
+
 - **M0**：读 §1（偏好映射）、§2（版本）、§3（授权）——这三节是要你拍板的。
 - **M2**：读 §1、§3（你的写入路径要改）、§4（事件存储约束）、§7（变更流程）。
 - **M3**：读 §3（权限矩阵）、§8（验证状态，写报告时按这个强度引用）。
-- 全文没有一处把「未执行」写成「已验证」。凡出现「已验证」只指 Python 层可复现测试。
+- Python 参考实现、本机隔离 Auth/REST 和托管环境是各自独立的验收范围，见 §8。
 
 ## 1. PreferenceProfile
 
@@ -37,7 +39,7 @@
 **规则 1：`weekday` 允许缺省或 `null`，含义是「每日默认」。**
 
 - `weekday` ∈ 1..7（1=周一，与 `course_schedule_rules.weekday` 的 isodow 一致）。
-- `weekday` 缺省 与 `weekday: null` 等价，服务端不再区分（两者都落成 JSON `null`）。
+- `weekday` 缺省与 `weekday: null` 解析为同一每日默认规则。RPC 保留传入的 JSON 形式，客户端读取时兼容两种形式。
 - 这条是为了兼容 M2 的「未指定 weekday 即每日偏好」：M2 不需要把每日偏好复制成 7 条。
 
 **规则 2：显式 `weekday` 覆盖每日默认，不是叠加。**
@@ -67,11 +69,48 @@
 | `focus_minutes` | 5–480，可空 | SQL 侧表约束 `23514`；Python 侧 `CHECK_VIOLATION` + field |
 | `break_minutes` | 0–120，可空 | 同上 |
 
+**本机历史偏好与 RPC 校验**
+
+- 本机 SQLite 接受专注 1–1440 分钟、休息 0–1440 分钟。历史记录中的专注 1–4 或 481–1440 分钟、休息 121–1440 分钟按原值读取和保存。
+- RPC 的专注 5–480 分钟和休息 0–120 分钟均含端点，时段最多 32 条。编辑云端偏好时，值超出范围或时段超限就停止提交并提示用户明确修正，重新确认后才能发送。适配层禁止自动压到边界、截断时段、替换成默认值或提交未修正的旧值。
+- 用户明确设置的休息 0 分钟照常保存和传输。时长为 `null` 表示未设置。
+
+实现与回归见 [偏好模型和 RPC 映射](../../lib/features/agent/domain/agent_preferences.dart)、[偏好编辑器](../../lib/features/agent/presentation/agent_preferences_card.dart)和 [本机历史偏好测试](../../test/agent_preferences_storage_test.dart)。
+
 ### 1.4 超过 32 条时怎么处理
 
 **硬失败 `TOO_MANY_SLOTS`，不截断。**
 
 理由：截断是静默丢用户偏好，用户以为存上了、实际少了几段，比报错糟得多。32 = 7 天 × 4 段 + 4 条每日默认，足够覆盖真实用例。错误里带原始条数（`detail`），便于客户端提示「你设置得太细了，请合并」。
+
+### 1.5 读取状态和清空
+
+`get_preference_profile()` 以 `status` 区分是否有行及确认状态。调用方保留服务端返回的 `data_version` 作为后续写入的预期版本。
+
+| 状态 | 存储事实 | 客户端处理 |
+|---|---|---|
+| `absent` | 当前账号没有行，`data_version: 0`，时段为空，来源、时长和确认时间均为 `null` | 显示未设置。首次经用户确认后可用预期版本 0 写入 |
+| `unconfirmed` | 已有行，`confirmed_at: null`。来源可为 `inferred`，也可为旧行的 `explicit`。旧行的数据版本可能为 0 | 保留状态与读取版本，仅供核对，调度不采用这些值。用户需另行明确确认要保存的草稿 |
+| `ok` | 已有确认行。明确清空后仍为 `ok`，`preferred_slots: []`，两项时长均为 `null` | 空内容显示为已确认的空偏好，保留确认时间和数据版本 |
+
+云端清空通过确认后的 `upsert_preference_profile` 传入 `source: "explicit"`、`confirm: true`、空时段和两项空时长，并使用最近读取的 `p_expected_version`。成功后服务端保留该行、记录确认时间并递增版本。冲突时按 §2 重读后重新核对。本机清空经确认后删除当前账号的 SQLite 偏好记录，本机状态恢复未设置，云端状态及版本仍未知。
+
+下面依次是首次无行、已有未确认旧行和明确清空后的 GET 示例。时间及版本值仅用来说明状态。
+
+```json
+[
+  {"status":"absent","preferred_slots":[],"focus_minutes":null,"break_minutes":null,
+   "source":null,"confirmed_at":null,"schema_version":1,"data_version":0},
+  {"status":"unconfirmed","preferred_slots":[],"focus_minutes":25,"break_minutes":0,
+   "source":"explicit","confirmed_at":null,"schema_version":1,"data_version":0,
+   "updated_at":"2026-11-29T01:00:00Z"},
+  {"status":"ok","preferred_slots":[],"focus_minutes":null,"break_minutes":null,
+   "source":"explicit","confirmed_at":"2026-11-29T02:00:00Z","schema_version":1,"data_version":2,
+   "updated_at":"2026-11-29T02:00:00Z"}
+]
+```
+
+实现与回归见 [偏好存储迁移](../../supabase/migrations/202611260003_stage04_preference_profiles.sql)、[客户端 RPC](../../lib/features/agent/data/agent_preference_rpc.dart)、[本机偏好仓库](../../lib/features/agent/data/agent_repository.dart)、[偏好 RPC 测试](../../test/agent_preference_rpc_test.dart)和 [回环 Auth/REST 验收](../../tool/agent/stage04_preference_live_test.dart)。
 
 ## 2. 版本控制
 
@@ -80,7 +119,7 @@
 | 名称 | 含义 | 谁维护 | 递增规则 | 出现位置 |
 |---|---|---|---|---|
 | `schema_version` | **结构版本**：这段 JSON / 这张表的字段语义 | M1 | 只在字段增删改语义时 +1；当前恒 `1` | 表列 + 每份返回体 |
-| `data_version` | **用户数据并发版本**：这一行被改过几次 | 服务端 | 每次成功 upsert +1，从 1 开始；不存在时返回 0 | 表列 + 每份返回体 |
+| `data_version` | **用户数据并发版本**：这一行被改过几次 | 服务端 | 每次成功 upsert +1，首次插入为 1。不存在时返回 0，已有旧行也可能为 0，见 §1.5 | 表列 + 每份返回体 |
 | `expected_version` | **调用方的期望版本**：我基于哪一版在改 | 调用方传入 | 不落库 | 仅写入参数 |
 
 **规则**
@@ -163,7 +202,7 @@ select public.upsert_preference_profile(
 | 时间 | `occurred_at` 带时区，存储原样，不转本地时间 |
 
 **计时事实（对应任务单第二节第 4 项）**
-- 专注时长的**唯一来源**是真实计时记录（`timer_sessions` / `TimerSession`）。
+- 专注时长来源为真实计时事实。普通任务使用 `timer_sessions` / `TimerSession`，本机临时计时使用独立的结束间隔，见 §4.2。
 - `task_completed` 事件的 `actual_minutes` 只在客户端有实测计时时填写；**没有实测就留 `null`**。
 - **禁止**用 `task_completed` 出现这件事反推专注时长，也禁止用「计划时长」填补 `actual_minutes`。
 - 这条不是建议：任务书 §8 红线写明「不能让 LLM 伪造完成记录」，推算时长与伪造同性质。
@@ -184,6 +223,14 @@ select public.upsert_preference_profile(
 | `manual_note` | 可空 | 可空 | 可空 | 可空 | 自由记录；`reason` 建议填 |
 
 「期望 `null`」不等于「必须 `null`」：SQL 目前只约束枚举与取值范围，**不约束字段间组合**。M2 确认本表后若认为需要强约束，再单独提一次迁移把它落成 `CHECK`——不会悄悄加上去让客户端半夜报错。
+
+### 4.2 临时计时的事实来源
+
+- 客户端摘要按 `timerId` 将 `adHocTimerIntervalRecords` 关联到 `adHocTimerRecords`。计时和间隔均须属于当前账号，所属计时须未删除。样本使用窗口内开始且已结束的间隔，结束时间不得晚于读取时钟，记录的实际时长须大于 0 且不超过结束与开始的时间差。
+- 每条符合条件的间隔记录计为一个 `adHoc` 类别的专注事实，使用它自身的开始时间和正时长。普通计时仍归入对应任务类别。客户端通过独立临时计时事实识别 `adHoc`，无需新增 `timer_sessions` 行、类型标记或行为事件枚举。
+- 服务端缺少等价临时计时事实时，临时计时相关估计按 `unknown` 处理，现有可空估计字段保留 `null`。不得用普通任务会话、`task_completed`、计划时长、默认值或 0 补齐。
+
+实现与回归见 [行为事实读取](../../lib/features/agent/data/agent_behavior_repository.dart)、[分组及摘要](../../lib/features/agent/domain/agent_behavior.dart)、[行为仓库测试](../../test/agent_behavior_repository_test.dart)和 [行为摘要测试](../../test/agent_behavior_test.dart)。
 
 ## 5. ContextSnapshot
 
@@ -218,11 +265,12 @@ select public.upsert_preference_profile(
 | 偏好校验与解析规则（weekday null / 覆盖 / 不归一化 / 32 上限 / 版本 CAS） | **PASS（Python 层）** | `python -m unittest test_preference_profile -v` → 35 项通过 |
 | 快照算法 | **PASS（Python 层）** | `python -m unittest test_context_snapshot -v` → 25 项通过 |
 | 权限模式与本文档一致（表级写权限、写策略、DEFINER 加固） | **PASS（静态检查）** | `python -m unittest test_migration_permissions -v` → 14 项通过，含 4 项反向自检 |
-| 三个 migration 能否在真实库执行 | **BLOCKED** | 表不存在（PGRST205，M3 只读探测）；本机无 psql / 容器，5432 直连超时 |
-| RLS 双账号隔离 | **BLOCKED** | 同上，且需两个测试账号 |
-| 表级权限收回是否真的生效 | **BLOCKED** | 需在真实库执行后，用 authenticated 角色试直写表并被拒，才算验过 |
+| 偏好 RPC 的本机隔离 Auth/REST 验收 | **PASS（偏好迁移范围）** | [回环验收](../../tool/agent/stage04_preference_live_test.dart)覆盖真实登录、并发版本、确认清空与双账号隔离。执行口径见 [客户端验收](../checkd-agent.md#可复验的测试) |
+| 三个 migration 能否在正式库执行 | **待正式环境验收** | 11-26 只读探测曾得到 PGRST205。上述本机验收运行范围为偏好迁移 |
+| 正式库 RLS 双账号隔离 | **待正式环境验收** | 使用正式部署目标的两个测试账号，分别检查偏好和行为事件的隔离 |
+| 正式库表级权限收回是否生效 | **待正式环境验收** | 确认正式部署目标拒绝 `authenticated` 角色直接写表 |
 
-**禁止表述**：「偏好存储已上线」「RLS 已验证」「表已建好」。
+对外验收结论须注明环境和范围。隔离偏好验收可单独复现，正式环境结果由对应部署验收记录确认。
 
 ## 9. 待确认清单
 
@@ -232,7 +280,7 @@ select public.upsert_preference_profile(
 | 2 | `schema_version` / `data_version` / `expected_version` 三分，`VERSION_CONFLICT` 走 `40001` | M2、M3 | ✅ **M3 已确认**（11-26 15:08，服务端权限契约口径一致；另指出审批链是另一套机制，已补 §2.1）｜M2 ⬜ |
 | 3 | 表级 insert/update 收回，写入只走 RPC | M2 | ⬜ 待确认（会改你的写入路径） |
 | 4 | 八种 `event_type` 与 M2 采集点一一对应，`test` 来源可区分 | M2 | ⬜ 待确认 |
-| 5 | 专注时长只取 `timer_sessions`，不从 `task_completed` 推算 | M2 | ⬜ 待确认 |
+| 5 | 普通任务与临时计时分别读取真实计时事实，缺少临时计时时保留未知，见 §4.2 | M2、M3 | 已补充客户端语义，待联合审查 |
 | 6 | 三个 migration 在隔离库或生产库执行（需 M0 定） | M0 | ⬜ 待定；**M3 建议优先隔离库**（正式库已有她写入的 TEST 数据且无 DELETE 权限，叠加 DDL 风险更高） |
 | 7 | §4.1 八种事件与字段组合的期望，确认后是否落为 `CHECK` | M2 | ⬜ 待确认 |
 

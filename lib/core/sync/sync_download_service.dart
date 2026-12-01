@@ -913,6 +913,9 @@ class SyncDownloadExecutor {
             logicalDate: Value(_stringOrNull(row, 'logical_date')),
             endedAt: Value(_dateTimeOrNull(row, 'ended_at')),
             durationSeconds: Value(_intOr(row, 'duration_seconds', 0)),
+            isTemporary: Value(
+              _boolOr(row, 'is_temporary', local?.isTemporary ?? false),
+            ),
             state: _string(row, 'state'),
             createdAt: _dateTime(row, 'created_at'),
             updatedAt: _dateTime(row, 'updated_at'),

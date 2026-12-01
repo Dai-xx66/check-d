@@ -21,6 +21,72 @@ void main() {
 
   tearDown(() => database.close());
 
+  test(
+    'temporary sessions are isolated from task timer controls and progress',
+    () async {
+      final day = DateTime(2026, 9, 2);
+      final taskId = await repository.saveRecurringTask(_timerDraft(day));
+      final start = DateTime(2026, 9, 2, 8).toUtc();
+      final end = start.add(const Duration(minutes: 20));
+      await database
+          .into(database.timerSessionRecords)
+          .insert(
+            TimerSessionRecordsCompanion.insert(
+              id: 'explicit-temporary',
+              taskId: taskId,
+              userId: 'user-1',
+              startedAt: start,
+              endedAt: Value(end),
+              durationSeconds: const Value(1200),
+              state: TimerSessionStatus.paused.name,
+              isTemporary: const Value(true),
+              createdAt: start,
+              updatedAt: end,
+            ),
+          );
+
+      expect(await repository.getUnfinishedTimers(), isEmpty);
+      expect(await repository.watchUnfinishedTimers().first, isEmpty);
+      expect(
+        (await repository.watchTimerState(taskId, day).first).sessions,
+        isEmpty,
+      );
+      expect(
+        (await repository.watchTimerState(null, day).first).sessions,
+        isEmpty,
+      );
+      expect(
+        (await repository.getTask(
+          taskId,
+          date: day,
+        ))?.todayActualDurationSeconds,
+        0,
+      );
+
+      final ordinaryStart = end.add(const Duration(minutes: 10));
+      final ordinaryEnd = ordinaryStart.add(const Duration(minutes: 5));
+      await repository.startTimer(taskId, now: ordinaryStart);
+      expect((await repository.getUnfinishedTimers()).single.taskId, taskId);
+      await repository.endTimer(taskId, now: ordinaryEnd);
+
+      final stored = await database.select(database.timerSessionRecords).get();
+      final temporary = stored.singleWhere((row) => row.isTemporary);
+      expect(temporary.id, 'explicit-temporary');
+      expect(temporary.state, TimerSessionStatus.paused.name);
+      expect(temporary.durationSeconds, 1200);
+      expect(
+        stored.singleWhere((row) => !row.isTemporary).durationSeconds,
+        300,
+      );
+
+      final task = await repository.getTask(taskId, date: day);
+      expect(task?.todayActualDurationSeconds, 300);
+      expect(task?.todayTargetReached, isFalse);
+      final month = await repository.watchCalendarMonth(day).first;
+      expect(month.day(day).timedSeconds, 300);
+    },
+  );
+
   test('creates both task types for today', () async {
     final day = DateTime(2026, 9, 2);
     await repository.saveRecurringTask(_untimedDraft(day));

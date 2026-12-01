@@ -44,6 +44,55 @@ void main() {
   });
   tearDown(() => db.close());
 
+  test(
+    'explicit temporary time counts globally and under its own tag without counting for the task',
+    () async {
+      final taskTagId = await tags.save(name: '课堂', colorValue: 1);
+      final temporaryTagId = await tags.save(name: '整理', colorValue: 2);
+      final taskId = await tasks.saveRecurringTask(draft(tagId: taskTagId));
+      await tasks.startTimer(taskId, now: morning);
+      await tasks.endTimer(
+        taskId,
+        now: morning.add(const Duration(minutes: 5)),
+      );
+      final temporaryStart = morning.add(const Duration(minutes: 10));
+      final temporaryEnd = temporaryStart.add(const Duration(minutes: 20));
+      await db
+          .into(db.timerSessionRecords)
+          .insert(
+            TimerSessionRecordsCompanion.insert(
+              id: 'explicit-temporary',
+              taskId: taskId,
+              tagId: Value(temporaryTagId),
+              userId: 'a',
+              startedAt: temporaryStart.toUtc(),
+              endedAt: Value(temporaryEnd.toUtc()),
+              durationSeconds: const Value(1200),
+              state: TimerSessionStatus.finished.name,
+              isTemporary: const Value(true),
+              createdAt: temporaryStart.toUtc(),
+              updatedAt: temporaryEnd.toUtc(),
+            ),
+          );
+
+      final data = await stats.load(now: temporaryEnd);
+      expect(data.sessions, hasLength(2));
+      expect(
+        data.sessions
+            .singleWhere((entry) => entry.tagId == temporaryTagId)
+            .taskId,
+        isNull,
+      );
+      final report = data.report(StatisticsPeriod.day, today, temporaryEnd);
+      expect(report.focusSeconds, 1500);
+      expect(report.secondsForTag(taskTagId), 300);
+      expect(report.secondsForTag(temporaryTagId), 1200);
+      expect(report.tasks.single.seconds, 300);
+      expect(report.targetReached, 0);
+      expect(report.completed, 0);
+    },
+  );
+
   test('defaults are idempotent and owner scoped', () async {
     await tags.ensureDefaults();
     await tags.ensureDefaults();
