@@ -20,6 +20,11 @@ function fixture(overrides = {}) {
 const request = (value = body(), headers = {}) => new Request('http://127.0.0.1/agent', { method: 'POST', body: value, headers });
 
 const choice = (finish_reason, content) => ({finish_reason, message:{content}});
+function assertNoOutputTokenCap(modelRequest) {
+  for (const field of ['max_tokens', 'max_completion_tokens', 'max_output_tokens']) {
+    assert.equal(Object.hasOwn(modelRequest, field), false, `Unexpected model request field: ${field}`);
+  }
+}
 function scriptedModel(choices, overrides = {}) {
   const requests = [];
   const f = fixture({...overrides, fetcher:async (_url, options) => {
@@ -94,6 +99,8 @@ test('seven-day, seven-hour planning regenerates once from the original snapshot
   assert.equal(f.reservations(), 1);
   assert.equal(f.requests.length, 2);
   const [first, retry] = f.requests;
+  assertNoOutputTokenCap(first.body);
+  assertNoOutputTokenCap(retry.body);
   assert.equal(first.signal, retry.signal);
   assert.deepEqual(first.body.thinking, {type:'disabled'});
   assert.deepEqual(retry.body.messages.slice(1), first.body.messages.slice(1));
@@ -169,6 +176,7 @@ test('diagnostics and structured school imports keep their single-call behavior'
     const res = await f.handler(request(body(value)));
     assert.equal((await res.json()).error.code, 'truncated_proposal');
     assert.equal(f.requests.length, 1);
+    assertNoOutputTokenCap(f.requests[0].body);
     assert.equal(f.requests[0].body.thinking, undefined);
   }
 });
@@ -177,6 +185,7 @@ test('compatible endpoints and custom model names receive standard request field
   for (const config of [{baseUrl:'https://compatible.example/v1'}, {model:'custom-model'}]) {
     const f = scriptedModel([choice('stop',JSON.stringify(reply))], {config:{apiKey:'test', ...config}});
     assert.equal((await f.handler(request())).status, 200);
+    assertNoOutputTokenCap(f.requests[0].body);
     assert.equal(f.requests[0].body.thinking, undefined);
   }
 });

@@ -93,7 +93,7 @@ export function buildModelRequest(input,{model,now,disableThinking=false}) {
   const context={...input.context,now:new Date(now.getTime()+8*3600000).toISOString().replace('Z','+08:00'),timezone:'Asia/Shanghai'};
   const text=JSON.stringify({request:input.request,context,attachments:input.attachments.map(a=>({name:a.name,kind:a.kind,text:a.text,note:a.note??'',imageCount:a.images.length}))});
   const images=input.attachments.flatMap(a=>a.images);
-  return {model,temperature:0.2,max_tokens:6000,response_format:{type:'json_object'},stream:false,
+  return {model,temperature:0.2,response_format:{type:'json_object'},stream:false,
     ...(disableThinking ? {thinking:{type:'disabled'}} : {}),
     messages:[{role:'system',content:checkdAgentPrompt},...input.history.map(m=>({role:m.role,content:m.text})),
       {role:'user',content:images.length?[{type:'text',text},...images.map(url=>({type:'image_url',image_url:{url,detail:'high'}}))]:text}]};
