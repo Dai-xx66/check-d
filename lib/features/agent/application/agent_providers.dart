@@ -204,7 +204,7 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
   void dismissProposal() =>
       state = state.copyWith(clearPending: true, clearError: true);
 
-  Future<bool> send(String input) async {
+  Future<bool> send(String input, {void Function()? onMessageSaved}) async {
     final request = input.trim();
     if (state.busy || request.isEmpty) return false;
     final generation = _generation;
@@ -220,7 +220,6 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
     final attachments = schoolTimetables.isEmpty
         ? [...state.attachments]
         : schoolTimetables;
-    if (schoolTimetables.isNotEmpty) _schoolImportUserTurns.add(request);
     state = state.copyWith(
       busy: true,
       clearError: true,
@@ -240,6 +239,8 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
         ),
       );
       if (!_current(generation, owner)) return false;
+      onMessageSaved?.call();
+      if (schoolTimetables.isNotEmpty) _schoolImportUserTurns.add(request);
       final localTerm = schoolTimetables.length == 1 && hasStructuredTimetable
           ? explicitSchoolTermFromTurns(_schoolImportUserTurns)
           : null;
@@ -499,7 +500,7 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
       ? error.message
       : error is FormatException
       ? error.message
-      : '这次操作没有完成，请重试。输入和附件已保留。';
+      : '这次操作没有完成，请重试。';
 
   Map<String, String> _names(Object? value) {
     final result = <String, String>{};

@@ -559,7 +559,6 @@ class _AgentPageState extends ConsumerState<AgentPage> {
     final field = TextField(
       key: const ValueKey('agent-composer'),
       controller: _composer,
-      enabled: !interaction.busy,
       style: compact
           ? Theme.of(
               context,
@@ -614,7 +613,7 @@ class _AgentPageState extends ConsumerState<AgentPage> {
         if (hasSchoolTimetable && empty) return const SizedBox.shrink();
         return FilledButton.icon(
           key: const ValueKey('agent-send'),
-          onPressed: available ? _send : null,
+          onPressed: available && !empty ? _send : null,
           icon: const Icon(Icons.arrow_upward_rounded, size: 18),
           label: Text(label),
         );
@@ -1124,11 +1123,15 @@ class _AgentPageState extends ConsumerState<AgentPage> {
 
   Future<void> _send() async {
     final original = _composer.text;
-    final sent = await ref
+    await ref
         .read(agentInteractionProvider.notifier)
-        .send(original);
+        .send(
+          original,
+          onMessageSaved: () {
+            if (mounted && _composer.text == original) _composer.clear();
+          },
+        );
     if (!mounted) return;
-    if (sent && _composer.text == original) _composer.clear();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _scroll.hasClients) {
         _scroll.animateTo(

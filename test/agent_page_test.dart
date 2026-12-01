@@ -832,55 +832,118 @@ void main() {
     },
   );
 
-  testWidgets('failed request retains composer and locally added attachment', (
+  for (final replyFails in [false, true]) {
+    testWidgets(
+      'mobile composer clears accepted text and preserves a new draft on '
+      '${replyFails ? 'gateway failure' : 'reply'}',
+      (tester) async {
+        final database = AppDatabase.forTesting(NativeDatabase.memory());
+        final repository = _FakeRepository(database);
+        final reply = Completer<AgentProposal>();
+        final gateway = _FakeGateway()..completion = reply;
+        addTearDown(() async {
+          await repository.close();
+          await database.close();
+        });
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(_host(repository, gateway));
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(AgentPage)),
+        );
+        container.read(agentInteractionProvider.notifier).addAttachments(const [
+          AgentAttachment(name: '课程说明.txt', kind: 'TXT', text: '课程资料'),
+        ]);
+        await tester.pump();
+        final field = find.byKey(const ValueKey('agent-composer'));
+        final send = find.byKey(const ValueKey('agent-send'));
+        const request = '把七小时的复习安排到七天里';
+        await tester.enterText(field, request);
+        await tester.pump();
+        await tester.tap(send);
+        await tester.tap(send);
+        await tester.pump();
+        expect(repository.workspace.messages.map((m) => m.text), [request]);
+        expect(gateway.calls, 1);
+        expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+        expect(tester.widget<TextField>(field).enabled, isNot(false));
+
+        // A new draft can even contain exactly the same text as the last send.
+        await tester.enterText(field, request);
+        await tester.pump();
+        expect(tester.widget<IconButton>(send).onPressed, isNull);
+        const failure = '服务暂时不可用，请重试。';
+        if (replyFails) {
+          reply.completeError(const AgentException(failure));
+        } else {
+          reply.complete(
+            const AgentProposal(id: 'p1', reply: '已核对', contextRevision: 'r1'),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(field).controller!.text, request);
+        expect(tester.widget<IconButton>(send).onPressed, isNotNull);
+        expect(repository.applies, 0);
+        expect(find.text('课程说明.txt'), findsOneWidget);
+        if (replyFails) {
+          expect(repository.workspace.messages.map((m) => m.text), [request]);
+          expect(
+            find.ancestor(
+              of: find.text(failure),
+              matching: find.byType(SelectableText),
+            ),
+            findsOneWidget,
+          );
+        } else {
+          expect(repository.workspace.messages.map((m) => m.text), [
+            request,
+            '已核对',
+          ]);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  testWidgets('refused message write retains the unsent draft for retry', (
     tester,
   ) async {
     final database = AppDatabase.forTesting(NativeDatabase.memory());
-    final repository = _FakeRepository(database);
-    final gateway = _FakeGateway()
-      ..failure = const AgentException('服务暂时不可用，请重试。');
+    final repository = _FakeRepository(database)
+      ..writeFailure = const AgentException('消息未能保存');
+    final gateway = _FakeGateway();
     addTearDown(() async {
       await repository.close();
       await database.close();
     });
     await tester.pumpWidget(_host(repository, gateway));
     await tester.pumpAndSettle();
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(AgentPage)),
-    );
-    container.read(agentInteractionProvider.notifier).addAttachments([
-      const AgentAttachment(name: '课程说明.txt', kind: 'TXT', text: '资料只作为数据'),
-    ]);
+    final field = find.byKey(const ValueKey('agent-composer'));
+    final send = find.byKey(const ValueKey('agent-send'));
+    const draft = '请先看看这些资料';
+    await tester.enterText(field, draft);
     await tester.pump();
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, draft);
+    expect(repository.workspace.messages, isEmpty);
     expect(gateway.calls, 0);
-    await tester.enterText(
-      find.byKey(const ValueKey('agent-composer')),
-      '请先看看这些资料',
-    );
-    await tester.tap(find.byKey(const ValueKey('agent-send')));
+    expect(find.text('消息未能保存'), findsOneWidget);
+
+    repository.writeFailure = null;
+    await tester.tap(send);
     await tester.pumpAndSettle();
-    expect(find.text('课程说明.txt'), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
     expect(
-      tester
-          .widget<TextField>(find.byKey(const ValueKey('agent-composer')))
-          .controller!
-          .text,
-      '请先看看这些资料',
+      repository.workspace.messages
+          .where((m) => m.role == 'user')
+          .map((m) => m.text),
+      [draft],
     );
-    expect(repository.applies, 0);
-    expect(find.text('服务暂时不可用，请重试。'), findsOneWidget);
-    expect(
-      find.ancestor(
-        of: find.text('服务暂时不可用，请重试。'),
-        matching: find.byType(SelectableText),
-      ),
-      findsOneWidget,
-    );
-    gateway.failure = null;
-    await tester.tap(find.byKey(const ValueKey('agent-send')));
-    await tester.pumpAndSettle();
-    expect(gateway.calls, 2);
-    expect(repository.applies, 0);
+    expect(gateway.calls, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -904,6 +967,7 @@ void main() {
       final send = find.byKey(const ValueKey('agent-send'));
       final confirm = find.byKey(const ValueKey('agent-confirm'));
       await tester.enterText(field, '把七小时的复习安排到七天里');
+      await tester.pump();
       await tester.tap(send);
       await tester.pumpAndSettle();
       expect(find.text(question), findsOneWidget);
@@ -914,6 +978,7 @@ void main() {
 
       gateway.questions = const [];
       await tester.enterText(field, '周一开始');
+      await tester.pump();
       await tester.tap(send);
       await tester.pumpAndSettle();
       await tester.ensureVisible(confirm);
@@ -949,6 +1014,7 @@ void main() {
         find.byKey(const ValueKey('agent-composer')),
         '帮我核对课表',
       );
+      await tester.pump();
       await tester.tap(find.byKey(const ValueKey('agent-send')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('agent-confirm')), findsNothing);
@@ -1259,6 +1325,7 @@ class _FakeRepository extends AgentRepository {
   final _changes = StreamController<AgentWorkspace>.broadcast();
   int applies = 0;
   bool failApply = false;
+  AgentException? writeFailure;
   void _emit() {
     if (!_changes.isClosed) _changes.add(workspace);
   }
@@ -1277,6 +1344,7 @@ class _FakeRepository extends AgentRepository {
       const AgentContext(ownerId: 'owner-a', revision: 'r1', data: {});
   @override
   Future<void> appendMessage(AgentChatMessage message) async {
+    if (writeFailure case final error?) throw error;
     workspace = workspace.copyWith(messages: [...workspace.messages, message]);
     _emit();
   }

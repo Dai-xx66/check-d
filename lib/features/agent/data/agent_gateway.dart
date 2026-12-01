@@ -76,7 +76,7 @@ AgentException _safeError(Object? data, int status) {
     'quota_exceeded' => '请求较频繁或今日额度已用完，请稍后再试。',
     'model_busy' => '模型服务繁忙，请稍后重试。',
     'model_unavailable' => '暂时无法连接模型服务，请稍后重试。',
-    'model_timeout' => '模型响应超时，请保留输入后重试。',
+    'model_timeout' => '模型响应超时，请稍后重试。',
     'model_content_filtered' => '模型未能返回这项内容，请调整表述后重试。',
     'origin_not_allowed' => '当前网页来源尚未被云端允许，请联系管理员。',
     'vision_unavailable' => '当前模型不支持图片，请先提取正文。',
@@ -87,7 +87,7 @@ AgentException _safeError(Object? data, int status) {
     'empty_model_reply' => '模型回复格式不完整或无法识别，未生成方案，本次没有写入课程或计划。请重试。',
     'protected_field' => '模型提案包含不允许修改的字段，已拒绝，本次没有写入课程或计划。请调整要求后重试。',
     'unsupported_operation' => '模型提案包含暂不支持的操作，已拒绝，本次没有写入课程或计划。请调整要求后重试。',
-    _ => status == 401 ? '登录状态已失效，请重新登录。' : '智能体服务暂不可用，请保留输入后重试。',
+    _ => status == 401 ? '登录状态已失效，请重新登录。' : '智能体服务暂不可用，请稍后重试。',
   };
   return AgentException(message, code: code ?? 'http_$status');
 }
@@ -122,7 +122,7 @@ class SupabaseAgentGateway implements AgentGateway {
     } on FunctionException catch (error) {
       throw _safeError(error.details, error.status);
     } on TimeoutException {
-      throw const AgentException('模型响应超时，请保留输入后重试。', code: 'model_timeout');
+      throw const AgentException('模型响应超时，请稍后重试。', code: 'model_timeout');
     } on AgentException {
       rethrow;
     } catch (_) {
