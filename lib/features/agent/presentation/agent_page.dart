@@ -2102,6 +2102,9 @@ class _OperationPreview extends StatelessWidget {
       'plannedDate': '计划日期',
       'startMinute': '开始时间',
       'endMinute': '结束时间',
+      'earliestStartMinute': '最早可开始',
+      'latestEndMinute': '最晚须结束',
+      'unscheduled': '待安排时间',
       'durationMinutes': '占用分钟',
       'reason': '原因',
       'actualMinutes': '自报学习分钟',
@@ -2183,7 +2186,14 @@ class _OperationPreview extends StatelessWidget {
           ),
           children: [
             for (final entry in operation.data.entries)
-              if (!{'source', 'id', 'userId'}.contains(entry.key))
+              if (!{
+                    'source',
+                    'id',
+                    'userId',
+                    'flexibleDate',
+                  }.contains(entry.key) &&
+                  !(entry.key == 'earliestStartMinute' && entry.value == 0) &&
+                  !(entry.key == 'latestEndMinute' && entry.value == 1440))
                 Align(
                   alignment: Alignment.centerLeft,
                   child: Padding(
@@ -2233,6 +2243,8 @@ class _OperationPreview extends StatelessWidget {
     const timeFields = {
       'startMinute',
       'endMinute',
+      'earliestStartMinute',
+      'latestEndMinute',
       'plannedStartMinute',
       'plannedEndMinute',
       'scheduledMinuteOfDay',

@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:check_d/features/agent/data/agent_gateway.dart';
 import 'package:check_d/features/agent/domain/agent_models.dart';
 
@@ -18,6 +20,125 @@ void main() {
     token: token,
     client: client,
   );
+
+  group('authenticated Supabase function errors', () {
+    late SupabaseAgentGateway cloud;
+    late Future<http.Response> Function(http.Request) respond;
+    setUp(() async {
+      final transport = MockClient((request) {
+        expect(request.url.path, '/functions/v1/checkd-agent');
+        return respond(request);
+      });
+      final client = SupabaseClient(
+        'https://checkd.example.test',
+        'test-only-publishable-key',
+        authOptions: const AuthClientOptions(autoRefreshToken: false),
+        httpClient: transport,
+      );
+      addTearDown(() async {
+        await client.dispose();
+        transport.close();
+      });
+      await client.auth.setInitialSession(
+        jsonEncode({
+          'user': {'id': 'test-owner'},
+          'token_type': 'bearer',
+          'access_token': 'test-only-access-token',
+        }),
+      );
+      cloud = SupabaseAgentGateway(client);
+    });
+
+    Matcher failure(String code, String guidance) => throwsA(
+      isA<AgentException>()
+          .having((e) => e.code, 'code', code)
+          .having(
+            (e) => e.message,
+            'safe guidance',
+            allOf(contains(guidance), isNot(contains('private-detail'))),
+          ),
+    );
+
+    test('fetch failure and timeout retain distinct guidance', () async {
+      respond = (_) async => throw http.ClientException('private-detail');
+      await expectLater(cloud.diagnose(), failure('network_error', '检查网络'));
+      respond = (_) async => throw TimeoutException('private-detail');
+      await expectLater(cloud.diagnose(), failure('request_timeout', '网关响应超时'));
+    });
+
+    for (final (code, status, guidance) in [
+      ('auth_service_unavailable', 503, '验证登录状态'),
+      ('quota_service_unavailable', 503, '核对智能体额度'),
+      ('quota_exceeded', 429, '今日额度'),
+      ('model_timeout', 504, '模型响应超时'),
+      ('gateway_error', 503, '网关处理请求时出错'),
+      ('invalid_context', 400, '日程资料'),
+      ('invalid_history', 400, '对话记录'),
+      ('invalid_attachment', 400, '附件格式'),
+      ('invalid_image', 400, '图片格式'),
+      ('request_too_large', 413, '分批发送'),
+    ]) {
+      test('reports $code without the response body', () async {
+        respond = (_) async => http.Response(
+          jsonEncode({
+            'error': {'code': code, 'message': 'private-detail'},
+          }),
+          status,
+          headers: {'content-type': 'application/json'},
+        );
+        await expectLater(
+          cloud.propose(request: '你好', history: [], context: context),
+          failure(code, guidance),
+        );
+      });
+    }
+
+    test(
+      'relay and unrecognized proxy errors expose only safe status guidance',
+      () async {
+        respond = (_) async => http.Response(
+          '{"code":"private-detail","message":"private-detail"}',
+          404,
+          headers: {
+            'content-type': 'application/json',
+            'x-relay-error': 'true',
+          },
+        );
+        await expectLater(cloud.diagnose(), failure('http_404', 'HTTP 404'));
+        respond = (_) async => http.Response('private-detail', 504);
+        await expectLater(cloud.diagnose(), failure('http_504', '网关响应超时'));
+        respond = (_) async => http.Response(
+          '{"error":{"code":"private-detail","message":"private-detail"}}',
+          418,
+          headers: {'content-type': 'application/json'},
+        );
+        await expectLater(cloud.diagnose(), failure('http_418', 'HTTP 418'));
+      },
+    );
+
+    test(
+      'a malformed success response is reported as a gateway reply error',
+      () async {
+        for (final body in ['private-detail', '{}', '[]', '{"reply":" "}']) {
+          respond = (_) async => http.Response(
+            body,
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+          await expectLater(
+            cloud.diagnose(),
+            failure('invalid_gateway_reply', '格式异常'),
+          );
+        }
+        respond = (_) async => http.Response(
+          '{"reply":"ok"}',
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+        expect(await cloud.diagnose(), 'ok');
+      },
+    );
+  });
 
   test(
     'loopback bridge sends only scoped context and last twelve messages',

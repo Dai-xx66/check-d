@@ -19,23 +19,27 @@ const handler = createAgentHandler({
   },
   authenticate: async (request: Request) => {
     const authorization = request.headers.get('authorization') ?? '';
-    if (!supabaseUrl || !publicKey || !serviceKey || !/^Bearer\s+\S+$/i.test(authorization)) return null;
+    if (!/^Bearer\s+\S+$/i.test(authorization)) return null;
+    if (!supabaseUrl || !publicKey) throw new Error('Auth service is not configured');
     const response = await fetch(supabaseUrl + '/auth/v1/user', {
       headers: { apikey: publicKey, authorization }, signal: AbortSignal.timeout(10000),
     });
-    if (!response.ok) return null;
+    if (response.status === 401 || response.status === 403) return null;
+    if (!response.ok) throw new Error('Auth service unavailable');
     const user = await response.json();
-    if (!user?.id || user.is_anonymous === true) return null;
+    if (user?.is_anonymous === true) return null;
+    if (typeof user?.id !== 'string' || !user.id) throw new Error('Invalid auth response');
     return { id: user.id };
   },
   reserveQuota: async (userId: string, _request: Request) => {
+    if (!serviceKey) throw new Error('Quota service is not configured');
     const response = await fetch(supabaseUrl + '/rest/v1/rpc/reserve_checkd_agent_request', {
       method: 'POST',
       headers: serviceHeaders(serviceKey),
       body: JSON.stringify({ p_user_id: userId }), signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) throw new Error('Quota service unavailable');
-    return (await response.json()) === true;
+    return await response.json();
   },
 });
 Deno.serve(handler);

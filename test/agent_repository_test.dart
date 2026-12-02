@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:check_d/core/database/app_database.dart';
 import 'package:check_d/core/sync/sync_queue_service.dart';
+import 'package:check_d/features/agent/application/agent_providers.dart';
+import 'package:check_d/features/agent/data/agent_gateway.dart';
 import 'package:check_d/features/agent/data/agent_repository.dart';
 import 'package:check_d/features/agent/domain/agent_models.dart';
 import 'package:check_d/features/courses/data/course_repository.dart';
@@ -13,7 +15,10 @@ import 'package:check_d/features/tasks/data/task_repository.dart';
 import 'package:check_d/features/tasks/domain/task_models.dart';
 import 'package:drift/native.dart';
 import 'package:drift/drift.dart' show Value;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 void main() {
   late AppDatabase database;
@@ -40,6 +45,38 @@ void main() {
     });
   });
   tearDown(() => database.close());
+
+  ProviderContainer mockAgent(
+    Map<String, Object?> Function(Map<String, dynamic>) reply,
+  ) {
+    final transport = MockClient((request) async {
+      final response = reply(jsonDecode(request.body) as Map<String, dynamic>);
+      return http.Response.bytes(
+        utf8.encode(jsonEncode(response)),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+    addTearDown(transport.close);
+    final container = ProviderContainer(
+      overrides: [
+        agentRepositoryProvider.overrideWithValue(agent),
+        agentOwnerProvider.overrideWithValue('owner-a'),
+        agentOwnerGuardProvider.overrideWithValue(
+          (owner) => owner == 'owner-a',
+        ),
+        agentGatewayProvider.overrideWithValue(
+          LocalAgentGateway(
+            endpoint: Uri.parse('http://localhost/agent'),
+            token: 'test-only-local-token',
+            client: transport,
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    return container;
+  }
 
   Future<AgentProposal> proposal(List<AgentOperation> operations) async =>
       AgentProposal(
@@ -337,6 +374,315 @@ void main() {
       expect((await agent.applyProposal(draft)).alreadyApplied, isTrue);
       expect(await database.select(database.localTasks).get(), hasLength(1));
       expect((await agent.loadWorkspace()).history, hasLength(1));
+    },
+  );
+
+  test(
+    'model free-window endpoints retain the requested study duration and respect pinned times',
+    () async {
+      const starts = {'2026-12-07': 510, '2026-12-08': 835, '2026-12-09': 1070};
+      await agent.saveProfile({'confirmedThrough': '2026-12-13'});
+      await agent.applyProposal(
+        await proposal([
+          for (final entry in starts.entries)
+            for (final minute in [entry.value - 15, entry.value + 60])
+              AgentOperation(
+                action: 'add_busy_period',
+                data: {
+                  'date': entry.key,
+                  'startMinute': minute,
+                  'durationMinutes': 15,
+                },
+              ),
+        ]),
+      );
+      var conflict = false;
+      var explicitlyFixed = false;
+      final container = mockAgent(
+        (body) => {
+          'id': 'model-window-example',
+          'reply': '每日一段网课复习',
+          'contextRevision': body['context']['revision'],
+          'operations': [
+            for (final entry in starts.entries)
+              {
+                'action': 'create_task',
+                'data': {
+                  'kind': 'oneTime',
+                  'name': '网课复习',
+                  'date': entry.key,
+                  'durationMinutes': 30,
+                  'startMinute': conflict ? entry.value - 10 : entry.value,
+                  'endMinute': conflict ? entry.value + 20 : entry.value + 60,
+                  if (explicitlyFixed) 'flexibleTime': false,
+                },
+              },
+          ],
+        },
+      );
+      final interaction = container.read(agentInteractionProvider.notifier);
+      const request = '12月7日至9日，每天在空档内安排30分钟网课，开始时间由助手选择。';
+      conflict = true;
+      expect(
+        await interaction.send('12月7日固定08:20开始网课，其他两天在空档内安排30分钟网课。'),
+        isFalse,
+      );
+      expect(await interaction.send('安排这三天的网课复习。'), isFalse);
+      explicitlyFixed = true;
+      expect(await interaction.send(request), isFalse);
+      expect(await database.select(database.localTasks).get(), isEmpty);
+      conflict = false;
+      explicitlyFixed = false;
+
+      for (final message in ['安排这三天的网课复习，每天30分钟。', request]) {
+        final sent = await interaction.send(message);
+        final state = container.read(agentInteractionProvider);
+        expect(sent, isTrue, reason: state.error);
+        final preview = state.pending!;
+        expect(preview.operations, hasLength(3));
+        for (final op in preview.operations) {
+          final date = op.data['date'] as String;
+          expect(op.data['startMinute'], starts[date]);
+          expect(op.data['endMinute'], starts[date]! + 30);
+          expect(op.data['durationMinutes'], 30);
+          expect(op.data['flexibleDate'], message == request ? date : null);
+        }
+      }
+      expect((await interaction.apply())?.changedCount, 3);
+      final calendar =
+          (await agent.buildContext()).data['calendarDays'] as List;
+      for (final entry in starts.entries) {
+        final day = calendar.singleWhere((day) => day['date'] == entry.key);
+        final task = (day['events'] as List).single;
+        expect(task['startMinute'], entry.value);
+        expect(task['endMinute'], entry.value + 30);
+      }
+    },
+  );
+
+  test(
+    'one month of daily flexible study keeps all 31 confirmed calendar times',
+    () async {
+      const appointmentDate = '2026-12-16';
+      const preferredStart = 9 * 60;
+      const minutes = 20;
+      final expectedStarts = {
+        for (var day = 1; day <= 31; day++)
+          localDateKey(
+            DateTime(2026, 12, day),
+          ): DateTime(2026, 12, day).weekday == DateTime.tuesday
+              ? 10 * 60
+              : preferredStart,
+      };
+      await agent.saveProfile({'confirmedThrough': '2026-12-31'});
+      await agent.applyProposal(
+        await proposal([
+          const AgentOperation(
+            action: 'create_course',
+            data: {
+              'name': 'Mathematics',
+              'rules': [
+                {
+                  'weekday': DateTime.tuesday,
+                  'startsAtMinute': preferredStart,
+                  'endsAtMinute': 10 * 60,
+                },
+              ],
+            },
+          ),
+          const AgentOperation(
+            action: 'add_busy_period',
+            data: {
+              'date': appointmentDate,
+              'startMinute': 10 * 60,
+              'durationMinutes': minutes,
+              'reason': 'Appointment',
+            },
+          ),
+        ]),
+      );
+      final busyBefore = (await agent.loadWorkspace()).busyPeriods;
+      final rulesBefore = await database
+          .select(database.courseScheduleRuleRecords)
+          .get();
+      late Map<String, dynamic> sentContext;
+      final container = mockAgent((body) {
+        sentContext = body['context'] as Map<String, dynamic>;
+        return {
+          'id': 'daily-study',
+          'reply': '每天学习二十分钟',
+          'contextRevision': sentContext['revision'],
+          'operations': [
+            for (final date in expectedStarts.keys)
+              {
+                'action': 'create_task',
+                'data': {
+                  'name': 'Reading practice',
+                  'kind': 'oneTime',
+                  'executionMode': 'timed',
+                  'date': date,
+                  'durationMinutes': minutes,
+                  'flexibleTime': true,
+                  'startMinute': preferredStart,
+                  'endMinute': preferredStart + minutes,
+                  'earliestStartMinute': preferredStart,
+                  'latestEndMinute': 10 * 60 + minutes,
+                },
+              },
+          ],
+        };
+      });
+      final interaction = container.read(agentInteractionProvider.notifier);
+      final sent = await interaction.send(
+        '12月每天上午9点到10点20之间安排20分钟阅读，优先9点，避开已有安排。',
+      );
+      final availability = (sentContext['dailyAvailability'] as List)
+          .cast<Map>();
+      for (final entry in expectedStarts.entries) {
+        final day = availability.singleWhere((row) => row['date'] == entry.key);
+        expect(day['status'], 'available');
+        expect(day['weekRemainingMinutes'], greaterThanOrEqualTo(minutes));
+        final windows = (day['windows'] as List).cast<List>();
+        bool includes(int start) => windows.any(
+          (window) => window[0] <= start && window[1] >= start + minutes,
+        );
+        expect(includes(entry.value), isTrue);
+        if (entry.value != preferredStart) {
+          expect(includes(preferredStart), isFalse);
+        }
+        if (entry.key == appointmentDate) {
+          expect(includes(10 * 60), isFalse);
+        }
+      }
+      final state = container.read(agentInteractionProvider);
+      expect(sent, isTrue, reason: state.error);
+      final preview = state.pending!;
+      expect(preview.readyForConfirmation, isTrue);
+      expect(preview.operations, hasLength(expectedStarts.length));
+      for (final entry in expectedStarts.entries) {
+        final data = preview.operations
+            .singleWhere((op) => op.data['date'] == entry.key)
+            .data;
+        expect(data['startMinute'], entry.value);
+        expect(data['endMinute'], entry.value + minutes);
+        expect(data['durationMinutes'], minutes);
+        expect(
+          DateTime.parse(data['scheduledAt'] as String).toLocal(),
+          DateTime.parse(entry.key).add(Duration(minutes: entry.value)),
+        );
+      }
+      expect(await database.select(database.localTasks).get(), isEmpty);
+
+      final confirmed = await interaction.apply();
+      expect(
+        confirmed?.changedCount,
+        expectedStarts.length,
+        reason: container.read(agentInteractionProvider).error,
+      );
+      expect((await agent.applyProposal(preview)).alreadyApplied, isTrue);
+      expect(
+        await database.select(database.localTasks).get(),
+        hasLength(expectedStarts.length),
+      );
+      final saved = await agent.buildContext();
+      final days = (saved.data['calendarDays'] as List).cast<Map>();
+      for (final entry in expectedStarts.entries) {
+        final day = days.singleWhere((row) => row['date'] == entry.key);
+        final event = (day['events'] as List).cast<Map>().singleWhere(
+          (row) => row['type'] == 'task',
+        );
+        expect(event['title'], 'Reading practice');
+        expect(event['startMinute'], entry.value);
+        expect(event['endMinute'], entry.value + minutes);
+      }
+      expect(
+        await database.select(database.courseScheduleRuleRecords).get(),
+        rulesBefore,
+      );
+      expect((await agent.loadWorkspace()).busyPeriods, busyBefore);
+      expect(
+        await database.select(database.timerSessionRecords).get(),
+        isEmpty,
+      );
+      expect(
+        await database.select(database.taskCompletionRecords).get(),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'later busy changes keep daily study on its date and inside its time limits',
+    () async {
+      const date = '2026-11-25';
+      final requestedDay = DateTime.parse(date);
+      await agent.applyProposal(
+        await proposal([
+          const AgentOperation(
+            action: 'create_task',
+            data: {
+              'name': 'Daily reading',
+              'kind': 'oneTime',
+              'date': date,
+              'durationMinutes': 60,
+              'flexibleTime': true,
+              'startMinute': 540,
+              'endMinute': 600,
+              'earliestStartMinute': 540,
+              'latestEndMinute': 660,
+            },
+          ),
+        ]),
+      );
+      final taskId =
+          (await database.select(database.localTasks).get()).single.id;
+      AgentOperation busy(int start) => AgentOperation(
+        action: 'add_busy_period',
+        data: {'date': date, 'startMinute': start, 'durationMinutes': 60},
+      );
+      Future<AgentOperation> reflow(AgentOperation change) async {
+        final preview = await agent.prepareProposal(await proposal([change]));
+        final move = preview.operations.singleWhere(
+          (op) => op.action == 'reschedule_task',
+        );
+        expect(move.entityId, taskId);
+        await agent.applyProposal(preview);
+        return move;
+      }
+
+      final moved = await reflow(busy(540));
+      expect(moved.data['date'], date);
+      expect(moved.data['startMinute'], 600);
+      expect(moved.data['endMinute'], 660);
+      expect(
+        (await tasks.getTask(taskId))!.scheduledAt,
+        requestedDay.add(const Duration(hours: 10)),
+      );
+
+      final pending = await reflow(busy(600));
+      expect(pending.data['unscheduled'], isTrue);
+      final unscheduled = (await tasks.getTask(taskId))!;
+      expect(unscheduled.scheduledAt, isNull);
+      expect(unscheduled.effectivePlannedDate, requestedDay);
+
+      final busyPeriods = (await agent.loadWorkspace()).busyPeriods;
+      final morning = busyPeriods.singleWhere(
+        (row) => row['startMinute'] == 540,
+      );
+      final restored = await reflow(
+        AgentOperation(
+          action: 'remove_busy_period',
+          entityId: morning['id'] as String,
+        ),
+      );
+      expect(restored.data['date'], date);
+      expect(restored.data['startMinute'], 540);
+      expect(restored.data['endMinute'], 600);
+      expect(
+        (await tasks.getTask(taskId))!.scheduledAt,
+        requestedDay.add(const Duration(hours: 9)),
+      );
+      expect(await database.select(database.localTasks).get(), hasLength(1));
     },
   );
 

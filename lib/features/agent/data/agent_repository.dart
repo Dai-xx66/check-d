@@ -323,7 +323,8 @@ class AgentRepository {
     final templates = await _courses.watchScheduleTemplates().first;
     final semesters = await _semesters.watchSemesters().first;
     final courses = await _courses.loadCourses();
-    final today = dateOnly(_clock());
+    final now = _clock();
+    final today = dateOnly(now);
     final requestedThrough = _dateOrNull(workspace.profile['confirmedThrough']);
     final maximumThrough = today.add(const Duration(days: 59));
     final through =
@@ -465,7 +466,7 @@ class AgentRepository {
     final weekly = stats.report(StatisticsPeriod.week, today, _clock());
     _assertOwner();
     final data = <String, Object?>{
-      'now': _clock().toIso8601String(),
+      'now': now.toIso8601String(),
       'timezone': 'Asia/Shanghai',
       'profile': workspace.profile,
       'goals': workspace.goals,
@@ -546,6 +547,12 @@ class AgentRepository {
         'measuredThrough': _clock().toIso8601String(),
       },
       'calendarDays': days,
+      'dailyAvailability': AgentScheduleEngine.dailyAvailability(
+        calendarDays: days,
+        profile: workspace.profile,
+        busyPeriods: workspace.busyPeriods,
+        now: now,
+      ),
       'calendarThrough': localDateKey(through),
       'calendarTruncated':
           requestedThrough != null && requestedThrough.isAfter(maximumThrough),
@@ -610,6 +617,29 @@ class AgentRepository {
         'calendarTruncated',
       ])
         key: compact(full[key]),
+      // Keep one summary per local date even when detailed events are sampled.
+      // A fragmented day may omit some free intervals, never an occupied gap.
+      'dailyAvailability': [
+        for (final row
+            in full['dailyAvailability'] as List<Map<String, Object?>>)
+          if ((row['windows'] as List).length > 48)
+            {
+              ...row,
+              'windows': (row['windows'] as List).take(48).toList(),
+              'windowsOmitted': (row['windows'] as List).length - 48,
+            }
+          else
+            row,
+      ],
+      'dailyAvailabilityUsage': {
+        'version': 1,
+        'description':
+            '先从 dailyAvailability 中 status=available 的 windows 选择空档，'
+            '同周共享 weekRemainingMinutes。用户允许灵活安排时用 create_task，'
+            'kind=oneTime，并提供 date、durationMinutes 和 flexibleTime=true，'
+            'startMinute 取该日空档中的起点，结束时间由应用按 durationMinutes 计算。'
+            '用户指定的固定时间须保留。',
+      },
     };
     final totals = <String, int>{};
     for (final entry in limits.entries) {
@@ -678,19 +708,38 @@ class AgentRepository {
           },
       },
       'note':
-          '仅发送有限活动记录和近期事实样本；executionTotals与statistics依据全量事实计算。未发送不代表不存在或时长为0，不得据此推断空闲或捏造历史；缺少所需实体/日期时请询问。正文和嵌套详情可能截断。所有变更仍在本机用完整数据复核。',
+          'dailyAvailability 依据本机完整日历计算，覆盖下列日历明细样本之外的日期。windowsOmitted 表示省略的空档数，只能从已列出的空档中选择。其余只发送有限活动记录和近期事实样本；executionTotals与statistics依据全量事实计算。缺少所需实体或日期时请询问。正文和嵌套详情可能截断。所有变更仍在本机用完整数据复核。',
     };
     return bounded;
   }
 
   Future<AgentProposal> prepareProposal(AgentProposal proposal) async {
     final context = await buildContext();
+    final workspace = await loadWorkspace();
     if (proposal.contextRevision != context.revision) {
+      // Explain a newly occupied time on a reviewed study plan. A stale
+      // proposal is always rejected, including when it would still fit.
+      if (proposal.operations.isNotEmpty &&
+          proposal.operations.every((op) => op.action == 'create_task')) {
+        try {
+          AgentScheduleEngine.prepare(
+            context: context,
+            workspace: workspace,
+            proposal: proposal,
+            now: _clock(),
+          );
+        } on AgentException catch (error) {
+          throw AgentException(
+            '预览后的日程已变化。${error.message} 请重新预览。',
+            code: 'stale_proposal',
+          );
+        }
+      }
       throw const AgentException('日程或档案已变化，请重新生成提案。', code: 'stale_proposal');
     }
     return AgentScheduleEngine.prepare(
       context: context,
-      workspace: await loadWorkspace(),
+      workspace: workspace,
       proposal: await _schoolImportSemester(proposal),
       now: _clock(),
     );
@@ -1274,6 +1323,14 @@ class AgentRepository {
           'name': merged['name'],
           'title': merged['name'],
           'durationMinutes': duration,
+          if (data['flexibleDate'] == data['date'] &&
+              data['date'] is String &&
+              data['earliestStartMinute'] is int &&
+              data['latestEndMinute'] is int) ...{
+            'flexibleDate': data['date'],
+            'earliestStartMinute': data['earliestStartMinute'],
+            'latestEndMinute': data['latestEndMinute'],
+          },
           if (goal is String) 'goalId': resolve(goal),
           'standard': data['standard'] ?? previous?['standard'] ?? '',
           'needsScheduling': kind == 'oneTime' && merged['scheduledAt'] == null,
@@ -1322,7 +1379,12 @@ class AgentRepository {
           if (task.kind != TaskKind.oneTime) {
             throw const AgentException('周期任务请使用单日例外，不清除整个周期。');
           }
-          await _tasks.cancelOneTimeSchedule(task.id);
+          final requiredDay = _dateOrNull(oldLink?['flexibleDate']);
+          if (requiredDay == null) {
+            await _tasks.cancelOneTimeSchedule(task.id);
+          } else {
+            await _tasks.planOneTimeTask(task.id, requiredDay);
+          }
           await _softArchiveForTask(task.id);
           return workspace.copyWith(
             taskLinks: [

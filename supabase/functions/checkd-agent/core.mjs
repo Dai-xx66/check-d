@@ -138,7 +138,12 @@ export function createAgentHandler({config,authenticate,reserveQuota,fetcher=fet
       if (request.method!=='POST') fail('method_not_allowed','只支持POST请求。',405);
       const length=Number(request.headers.get('content-length')??0);
       if (length>maxBodyBytes) fail('request_too_large','请求超过大小限制，请减少附件。',413);
-      const user=await authenticate(request);
+      let user;
+      try {
+        user = await authenticate(request);
+      } catch {
+        fail('auth_service_unavailable','云端暂时无法验证登录状态，请稍后重试。',503);
+      }
       if (!user?.id) fail('auth_required','请先登录CheckD后使用云端智能体。',401);
       // Limit the streamed body as well as Content-Length; chunked uploads must
       // not evade the memory cap.
@@ -152,7 +157,14 @@ export function createAgentHandler({config,authenticate,reserveQuota,fetcher=fet
       if (target.protocol!=='https:'||target.username||target.password||target.search||target.hash) fail('invalid_server_config','服务端模型地址配置有误。',503);
       const model=config.model??'deepseek-flash';
       if (input.attachments.some(a=>a.images.length)&&config.supportsImages===false) fail('vision_unavailable','当前模型不支持图片，请先提取文字或更换服务端模型。',422);
-      if (!await reserveQuota(user.id,request)) fail('quota_exceeded','请求较频繁或今日额度已用完，请稍后再试。',429);
+      let reserved;
+      try {
+        reserved = await reserveQuota(user.id, request);
+      } catch {
+        fail('quota_service_unavailable','云端暂时无法核对请求额度，请稍后重试。',503);
+      }
+      if (reserved === false) fail('quota_exceeded','请求较频繁或今日额度已用完，请稍后再试。',429);
+      if (reserved !== true) fail('quota_service_unavailable','云端暂时无法核对请求额度，请稍后重试。',503);
       const endpoint=target.href.replace(/\/$/,'').replace(/\/chat\/completions$/,'')+'/chat/completions';
       const abort=new AbortController();const timeout=setTimeout(()=>abort.abort(),config.timeoutMs??90000);
       let content;

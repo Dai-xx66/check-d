@@ -91,6 +91,67 @@ void main() {
   }
 
   test(
+    'a fixed appointment listed after flexible study still reserves its precise time',
+    () {
+      final result = prepare([
+        const AgentOperation(
+          action: 'create_task',
+          data: {
+            'name': '背词',
+            'flexibleTime': true,
+            'date': '2026-11-23',
+            'startMinute': 600,
+            'durationMinutes': 20,
+            'earliestStartMinute': 600,
+            'latestEndMinute': 720,
+          },
+        ),
+        const AgentOperation(
+          action: 'create_task',
+          data: {
+            'name': '预约面谈',
+            'date': '2026-11-23',
+            'startMinute': 600,
+            'endMinute': 640,
+          },
+        ),
+      ]);
+      expect(result.operations.first.data['startMinute'], 640);
+      expect(result.operations.last.data['startMinute'], 600);
+      expect(result.warnings.join(), contains('「预约面谈」10:00–10:40'));
+    },
+  );
+
+  test(
+    'fixed conflicts name both commitments and dates without moving either item',
+    () {
+      expect(
+        () => prepare([
+          const AgentOperation(
+            action: 'create_task',
+            data: {
+              'name': '固定面谈',
+              'date': '2026-11-23',
+              'startMinute': 1095,
+              'endMinute': 1125,
+            },
+          ),
+        ]),
+        throwsA(
+          isA<AgentException>().having(
+            (e) => e.message,
+            'conflict',
+            allOf(
+              contains('2026-11-23'),
+              contains('「固定面谈」18:15–18:45'),
+              contains('「Practice」18:00–18:30'),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+  test(
     'shared 20 percent budget counts all goals once and excludes unconfirmed days',
     () {
       final days = [day(), day(date: '2026-11-24')];

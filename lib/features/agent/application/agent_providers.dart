@@ -12,6 +12,64 @@ import '../domain/agent_preferences.dart';
 import 'school_term_evidence.dart';
 import 'school_timetable_import.dart';
 
+final _studyTitle = RegExp(
+  r'学习|自习|网课|复习|预习|练习|阅读|作业|备考|背诵|背词|单词|词汇|刷题|\b(study|reading|practice|coursework|revision|vocabulary)\b',
+  caseSensitive: false,
+);
+final _commitment = RegExp(
+  r'预约|会议|面试|开会|就诊|约会|\b(appointment|meeting|interview)\b',
+  caseSensitive: false,
+);
+final _noFixedTime = RegExp(
+  r'(不需要|没有|不用|不必|不)固定|no fixed (time|clock)',
+  caseSensitive: false,
+);
+final _delegatedTiming = RegExp(
+  r'(按|在|用|找|挑|选|排)[^，。；\n]{0,8}(空档|空闲|闲暇)|(空档|空闲|闲暇)(时间|时段|内|里|中)|'
+  r'灵活(安排|排|选)|由(你|助手|系统)(来)?(安排|选|定)|不固定|free time|free slots?|flexible|no fixed (time|clock)',
+  caseSensitive: false,
+);
+final _pinnedTiming = RegExp(
+  r'固定|准时|原定|保持原|预约|会议|面试|就诊|(不要|禁止|别|不能|不许).{0,6}(灵活|选时|调整|空档)|'
+  r'上午|下午|晚上|凌晨|中午|早上|早晨|晚饭|午饭|下课后|'
+  r'\d{1,2}\s*[:：]\s*\d{2}|(\d{1,2}|[零一二三四五六七八九十两]{1,3})\s*[点时](?!间|长)|'
+  r'\d{1,2}\s*[ap]\.?m\.?\b|\b(fixed|appointment|meeting|interview|morning|afternoon|evening)\b',
+  caseSensitive: false,
+);
+
+bool _copiesFreeWindow(Map<String, Object?> data, Object? availability) {
+  final start = data['startMinute'],
+      end = data['endMinute'],
+      duration = data['durationMinutes'];
+  if (availability is! List ||
+      start is! int ||
+      end is! int ||
+      duration is! int ||
+      duration <= 0 ||
+      end - start <= duration) {
+    return false;
+  }
+  final earliest = data['earliestStartMinute'],
+      latest = data['latestEndMinute'];
+  if ((earliest != null && (earliest is! int || start < earliest)) ||
+      (latest != null && (latest is! int || start + duration > latest))) {
+    return false;
+  }
+  return availability.whereType<Map>().any(
+    (day) =>
+        day['date'] == data['date'] &&
+        day['status'] == 'available' &&
+        day['windows'] is List &&
+        (day['windows'] as List).any(
+          (window) =>
+              window is List &&
+              window.length == 2 &&
+              window[0] == start &&
+              window[1] == end,
+        ),
+  );
+}
+
 final agentAuthEventsProvider = StreamProvider<String?>((ref) async* {
   final client = ref.watch(supabaseClientProvider);
   yield client?.auth.currentUser?.id;
@@ -266,7 +324,7 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
             );
       if (!_current(generation, owner)) return false;
       final proposal = localTerm == null
-          ? _checkSchoolImport(modelProposal, request, attachments)
+          ? _reviewModelProposal(modelProposal, request, attachments, context)
           : modelProposal;
       final prepared = proposal.hasChanges
           ? await repository.prepareProposal(proposal)
@@ -285,7 +343,7 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
           text: [
             prepared.reply,
             ...prepared.questions,
-            if (!prepared.hasChanges)
+            if (!prepared.hasChanges || automatic)
               ...prepared.warnings.map((warning) => '提醒：$warning'),
           ].where((part) => part.isNotEmpty).join('\n'),
           createdAt: DateTime.now(),
@@ -328,13 +386,25 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
     }
   }
 
-  AgentProposal _checkSchoolImport(
+  AgentProposal _reviewModelProposal(
     AgentProposal proposal,
     String request,
     List<AgentAttachment> attachments,
+    AgentContext context,
   ) {
     final schoolAttachments = attachments.where((item) => item.kind == '教务课表');
     final isSchoolImport = schoolAttachments.isNotEmpty;
+    final inferStudyTime =
+        !isSchoolImport &&
+        !_pinnedTiming.hasMatch(request.replaceAll(_noFixedTime, '')) &&
+        !proposal.operations.any(
+          (op) =>
+              op.action.contains('course') ||
+              op.action == 'add_busy_period' ||
+              _commitment.hasMatch(op.data['name']?.toString() ?? ''),
+        );
+    final delegated = _delegatedTiming.hasMatch(request);
+    final availability = context.cloudData ?? context.data;
     final operations = <AgentOperation>[];
     var needsTermDates = false;
     var containsOtherChanges = false;
@@ -342,6 +412,23 @@ class AgentInteractionController extends Notifier<AgentInteractionState> {
       final data = Map<String, Object?>.of(operation.data)
         ..remove('verifiedSchoolSemester')
         ..remove('schoolCourseImport');
+      if (inferStudyTime &&
+          operation.action == 'create_task' &&
+          (data['kind'] ?? 'oneTime') == 'oneTime' &&
+          data['date'] is String &&
+          !data.containsKey('flexibleTime') &&
+          data['scheduledAt'] == null &&
+          data['durationMinutes'] is int &&
+          _studyTitle.hasMatch(data['name']?.toString() ?? '')) {
+        if (delegated) {
+          data['flexibleTime'] = true;
+        } else if (_copiesFreeWindow(data, availability['dailyAvailability'])) {
+          // The model copied a whole free window as the end of a shorter
+          // study block. Preserve its chosen start without granting reflow.
+          data['endMinute'] =
+              (data['startMinute'] as int) + (data['durationMinutes'] as int);
+        }
+      }
       if (isSchoolImport) {
         if (operation.action != 'create_course') {
           containsOtherChanges = true;

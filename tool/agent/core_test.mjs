@@ -50,6 +50,24 @@ test('production credentials missing and quota exhausted fail without model call
   const missing = fixture({ config: {} }); assert.equal((await missing.handler(request())).status, 503); assert.equal(missing.calls(), 0);
   const full = fixture({ reserveQuota: async () => false }); assert.equal((await full.handler(request())).status, 429); assert.equal(full.calls(), 0);
 });
+test('auth or quota outages stop before the model and return only a safe stage-specific error', async () => {
+  const unavailable = async () => { throw new Error('private dependency details'); };
+  for (const [overrides, expected] of [
+    [{authenticate:unavailable}, 'auth_service_unavailable'],
+    [{reserveQuota:unavailable}, 'quota_service_unavailable'],
+    [{reserveQuota:async () => ({})}, 'quota_service_unavailable'],
+  ]) {
+    const f = fixture(overrides);
+    const res = await f.handler(request(body({request:'你好'})));
+    const result = await res.json();
+    assert.equal(res.status, 503);
+    assert.equal(result.error.code, expected);
+    assert.deepEqual(Object.keys(result), ['error']);
+    assert.doesNotMatch(JSON.stringify(result), /private dependency details/);
+    assert.equal(f.calls(), 0);
+    if (expected === 'auth_service_unavailable') assert.equal(f.reservations(), 0);
+  }
+});
 test('origin allowlist is exact, preflight never calls model', async () => {
   const f = fixture(); assert.equal((await f.handler(request(body(), { origin: 'https://evil.example' }))).status, 403);
   const res = await f.handler(new Request('http://localhost/agent', { method: 'OPTIONS', headers: { origin: 'http://localhost:8767' } }));

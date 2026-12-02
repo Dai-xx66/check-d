@@ -67,12 +67,40 @@ Map<String, Object?> _requestBody(
   };
 }
 
+const _networkError = AgentException('无法连接云端，请检查网络后重试。', code: 'network_error');
+const _requestTimeout = AgentException(
+  '等待智能体网关响应超时，请稍后重试。',
+  code: 'request_timeout',
+);
+const _invalidGatewayReply = AgentException(
+  '智能体网关返回的格式异常，请稍后重试。',
+  code: 'invalid_gateway_reply',
+);
+
 AgentException _safeError(Object? data, int status) {
-  final error = data is Map ? data['error'] : null;
-  final code = error is Map ? error['code']?.toString() : null;
+  // The SDK reports transport failures with status zero and no HTTP response.
+  if (status == 0) {
+    return data is TimeoutException ? _requestTimeout : _networkError;
+  }
+  final code = switch (data) {
+    {'error': {'code': final String code}} ||
+    {'code': final String code} => code,
+    _ => null,
+  };
   final message = switch (code) {
     'auth_required' => '请先登录CheckD后使用云端智能体。',
+    'auth_service_unavailable' => '云端暂时无法验证登录状态，请稍后重试。',
+    'quota_service_unavailable' => '云端暂时无法核对智能体额度，请稍后重试。',
     'model_not_configured' => '管理员尚未配置模型密钥。',
+    'invalid_server_config' => '云端模型配置有误，请联系管理员。',
+    'gateway_error' => '智能体网关处理请求时出错（HTTP $status），请稍后重试。',
+    'method_not_allowed' => '智能体网关不支持本次请求方式，请联系管理员。',
+    'invalid_request' => '云端无法读取本次请求，请检查输入后重新发送。',
+    'invalid_context' => '本次日程资料不完整或过长，云端无法读取。请联系管理员核对。',
+    'invalid_history' => '云端无法读取本次对话记录，请联系管理员核对。',
+    'request_too_large' || 'attachment_limit' => '本次请求超过大小或数量限制，请减少附件或分批发送。',
+    'invalid_attachment' => '附件格式或说明不符合要求，请检查后重新添加。',
+    'invalid_image' => '图片格式或大小不符合要求，请缩小图片或换用 PNG、JPEG、WEBP。',
     'quota_exceeded' => '请求较频繁或今日额度已用完，请稍后再试。',
     'model_busy' => '模型服务繁忙，请稍后重试。',
     'model_unavailable' => '暂时无法连接模型服务，请稍后重试。',
@@ -87,9 +115,23 @@ AgentException _safeError(Object? data, int status) {
     'empty_model_reply' => '模型回复格式不完整或无法识别，未生成方案，本次没有写入课程或计划。请重试。',
     'protected_field' => '模型提案包含不允许修改的字段，已拒绝，本次没有写入课程或计划。请调整要求后重试。',
     'unsupported_operation' => '模型提案包含暂不支持的操作，已拒绝，本次没有写入课程或计划。请调整要求后重试。',
-    _ => status == 401 ? '登录状态已失效，请重新登录。' : '智能体服务暂不可用，请稍后重试。',
+    _ => null,
   };
-  return AgentException(message, code: code ?? 'http_$status');
+  if (message != null && code != null) {
+    return AgentException(message, code: code);
+  }
+  // Only expose the HTTP status for unrecognized platform or proxy errors.
+  final guidance = switch (status) {
+    401 => '登录状态已失效，请重新登录',
+    403 => '智能体网关拒绝了本次请求，请联系管理员',
+    404 => '找不到云端智能体入口，请联系管理员核对部署',
+    408 || 504 => '等待智能体网关响应超时，请稍后重试',
+    413 => '本次请求过大，请减少附件或分批发送',
+    429 => '请求受到频率限制，请稍后重试',
+    502 || 503 => '智能体网关暂时无法处理请求，请稍后重试',
+    _ => '智能体请求失败，请联系管理员核对',
+  };
+  return AgentException('$guidance（HTTP $status）。', code: 'http_$status');
 }
 
 class SupabaseAgentGateway implements AgentGateway {
@@ -118,15 +160,19 @@ class SupabaseAgentGateway implements AgentGateway {
       if (response.status < 200 || response.status >= 300) {
         throw _safeError(response.data, response.status);
       }
-      return Map<String, dynamic>.from(response.data as Map);
+      final data = response.data;
+      if (data is! Map<String, dynamic>) throw _invalidGatewayReply;
+      return data;
     } on FunctionException catch (error) {
       throw _safeError(error.details, error.status);
     } on TimeoutException {
-      throw const AgentException('模型响应超时，请稍后重试。', code: 'model_timeout');
+      throw _requestTimeout;
+    } on FormatException {
+      throw _invalidGatewayReply;
     } on AgentException {
       rethrow;
     } catch (_) {
-      throw const AgentException('无法连接云端，请检查网络后重试。', code: 'network_error');
+      throw _networkError;
     }
   }
 
@@ -140,8 +186,11 @@ class SupabaseAgentGateway implements AgentGateway {
     await _invoke(_requestBody(request, context, history, attachments)),
   );
   @override
-  Future<String> diagnose() async =>
-      (await _invoke({'mode': 'diagnose'}))['reply'] as String? ?? '云端连接可用。';
+  Future<String> diagnose() async {
+    final reply = (await _invoke({'mode': 'diagnose'}))['reply'];
+    if (reply is! String || reply.trim().isEmpty) throw _invalidGatewayReply;
+    return reply;
+  }
 }
 
 /// Development bridge only. The temporary local token is not a model API key.
