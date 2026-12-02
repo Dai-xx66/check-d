@@ -158,6 +158,7 @@ List<CalendarOccurrence> buildCourseOccurrencesForDate({
             override.notes!.trim(),
         ].join(' · '),
         course: course,
+        extraCourseOverrideId: override.id,
         classroom: override.temporaryClassroom ?? course.classroom,
         courseTiming: CourseOccurrenceTiming.single(
           startMinute: override.plannedStartMinute!,

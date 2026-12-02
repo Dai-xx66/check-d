@@ -1,7 +1,7 @@
 -- 正式库 schema 漂移预检（**只读**，不改任何东西）
 --
 -- 由 gen_preflight.py 自动生成，请勿手改。
--- 期望值来源：在本地隔离库把 9 个既有 migration + 3 个 stage04 migration 从头执行后，
+-- 期望值来源：在本地隔离库从头执行当前候选版本的全部迁移后，
 -- 从 pg_tables / pg_proc / pg_type / information_schema.columns 导出的实际结构。
 -- 因此它等价于「迁移跑全了应该长这样」，不是我手写的清单。
 --
@@ -15,10 +15,10 @@
 \pset pager off
 
 with expected_tables(name) as (values
-    ('ad_hoc_timer_intervals'), ('ad_hoc_timers'), ('agent_plan_approvals'), ('agent_plan_proposals'), ('alarm_rules'), ('behavior_events'), ('course_schedule_rules'), ('course_share_packages'), ('courses'), ('daily_item_overrides'), ('devices'), ('holidays'), ('long_term_tasks'), ('notifications'), ('one_time_reminders'), ('plan_tasks'), ('plans'), ('preference_profiles'), ('profiles'), ('reminder_rules'), ('reviews'), ('schedule_template_segments'), ('schedule_templates'), ('semesters'), ('tag_revisions'), ('tags'), ('task_completions'), ('task_plan_versions'), ('task_revisions'), ('task_schedules'), ('task_time_blocks'), ('tasks'), ('timer_sessions'), ('user_preferences')
+    ('ad_hoc_timer_intervals'), ('ad_hoc_timers'), ('agent_course_occurrence_snapshots'), ('agent_device_sync_watermarks'), ('agent_plan_approvals'), ('agent_plan_proposals'), ('agent_user_data_versions'), ('alarm_rules'), ('behavior_events'), ('checkd_agent_usage'), ('course_schedule_rules'), ('course_share_packages'), ('courses'), ('daily_item_overrides'), ('devices'), ('holidays'), ('long_term_tasks'), ('notifications'), ('one_time_reminders'), ('plan_tasks'), ('plans'), ('preference_profiles'), ('profiles'), ('reminder_rules'), ('reviews'), ('schedule_template_segments'), ('schedule_templates'), ('semesters'), ('tag_revisions'), ('tags'), ('task_completions'), ('task_plan_versions'), ('task_revisions'), ('task_schedules'), ('task_time_blocks'), ('tasks'), ('timer_sessions'), ('user_preferences')
 ),
 expected_functions(name) as (values
-    ('append_behavior_event'), ('apply_approved_plan'), ('bind_plan_approval_token'), ('checkd_context_snapshot'), ('create_course_share'), ('create_plan_proposal'), ('delete_course_share'), ('fetch_course_share'), ('gen_random_uuid'), ('get_plan_approval_preview'), ('get_preference_profile'), ('handle_new_user'), ('list_behavior_events'), ('reject_plan_proposal'), ('request_plan_approval'), ('set_updated_at'), ('upsert_preference_profile')
+    ('acknowledge_agent_device_sync_checkpoint'), ('append_behavior_event'), ('apply_approved_plan'), ('bind_plan_approval_token'), ('bump_agent_user_data_version'), ('checkd_context_snapshot'), ('create_course_share'), ('create_plan_proposal'), ('delete_course_share'), ('fetch_course_share'), ('gen_random_uuid'), ('get_agent_planning_checkpoint_status'), ('get_plan_approval_preview'), ('get_preference_profile'), ('handle_new_user'), ('list_behavior_events'), ('publish_agent_course_occurrence_snapshot'), ('reject_plan_proposal'), ('request_plan_approval'), ('reserve_checkd_agent_request'), ('set_updated_at'), ('upsert_preference_profile')
 ),
 expected_enums(name) as (values
     ('check_mode'), ('holiday_type'), ('plan_type'), ('review_type'), ('schedule_type'), ('sync_operation'), ('task_status'), ('task_type')
@@ -48,6 +48,24 @@ expected_columns(tbl, col, dtype, nullable, dflt) as (values
     ('ad_hoc_timers', 'timer_status', 'text', 'NO', '''idle''::text'),
     ('ad_hoc_timers', 'accumulated_duration_seconds', 'integer', 'NO', '0'),
     ('ad_hoc_timers', 'current_started_at', 'timestamp with time zone', 'YES', ''),
+    ('agent_course_occurrence_snapshots', 'user_id', 'uuid', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'device_id', 'uuid', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'local_generation', 'bigint', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'from_date', 'date', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'through_date', 'date', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'timezone', 'text', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'builder_version', 'text', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'course_data_version', 'text', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'generated_at', 'timestamp with time zone', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'server_data_version', 'bigint', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'occurrence_digest', 'text', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'occurrences', 'jsonb', 'NO', ''),
+    ('agent_course_occurrence_snapshots', 'created_at', 'timestamp with time zone', 'NO', 'now()'),
+    ('agent_device_sync_watermarks', 'user_id', 'uuid', 'NO', ''),
+    ('agent_device_sync_watermarks', 'device_id', 'uuid', 'NO', ''),
+    ('agent_device_sync_watermarks', 'local_generation', 'bigint', 'NO', ''),
+    ('agent_device_sync_watermarks', 'server_data_version', 'bigint', 'NO', ''),
+    ('agent_device_sync_watermarks', 'acknowledged_at', 'timestamp with time zone', 'NO', 'now()'),
     ('agent_plan_approvals', 'id', 'uuid', 'NO', 'gen_random_uuid()'),
     ('agent_plan_approvals', 'proposal_id', 'uuid', 'NO', ''),
     ('agent_plan_approvals', 'user_id', 'uuid', 'NO', ''),
@@ -76,6 +94,9 @@ expected_columns(tbl, col, dtype, nullable, dflt) as (values
     ('agent_plan_proposals', 'risk_summary', 'jsonb', 'YES', ''),
     ('agent_plan_proposals', 'apply_result', 'jsonb', 'YES', ''),
     ('agent_plan_proposals', 'idempotency_key', 'text', 'NO', ''),
+    ('agent_user_data_versions', 'user_id', 'uuid', 'NO', ''),
+    ('agent_user_data_versions', 'data_version', 'bigint', 'NO', '0'),
+    ('agent_user_data_versions', 'updated_at', 'timestamp with time zone', 'NO', 'now()'),
     ('alarm_rules', 'id', 'uuid', 'NO', 'gen_random_uuid()'),
     ('alarm_rules', 'user_id', 'uuid', 'NO', ''),
     ('alarm_rules', 'owner_type', 'text', 'NO', ''),
@@ -102,6 +123,10 @@ expected_columns(tbl, col, dtype, nullable, dflt) as (values
     ('behavior_events', 'reason', 'text', 'YES', ''),
     ('behavior_events', 'schema_version', 'integer', 'NO', '1'),
     ('behavior_events', 'created_at', 'timestamp with time zone', 'NO', 'now()'),
+    ('checkd_agent_usage', 'user_id', 'uuid', 'NO', ''),
+    ('checkd_agent_usage', 'usage_date', 'date', 'NO', ''),
+    ('checkd_agent_usage', 'request_count', 'integer', 'NO', '0'),
+    ('checkd_agent_usage', 'last_requested_at', 'timestamp with time zone', 'YES', ''),
     ('course_schedule_rules', 'id', 'uuid', 'NO', 'gen_random_uuid()'),
     ('course_schedule_rules', 'course_id', 'uuid', 'NO', ''),
     ('course_schedule_rules', 'user_id', 'uuid', 'NO', ''),

@@ -37,6 +37,37 @@ void main() {
   tearDown(() => database.close());
 
   test(
+    'timer kind uses explicit cloud flag and keeps old snapshots compatible',
+    () async {
+      remote.tables.addAll(_fullSnapshot());
+      remote.tables['timer_sessions'] = [
+        {..._timer('timer-1', 'task-1'), 'is_temporary': true},
+        _timer('timer-2', 'task-2'),
+      ];
+
+      expect((await executor.reconcile()).succeeded, isTrue);
+      Future<Map<String, bool>> savedKinds() async => {
+        for (final row
+            in await database.select(database.timerSessionRecords).get())
+          row.id: row.isTemporary,
+      };
+      expect(await savedKinds(), {'timer-1': true, 'timer-2': false});
+
+      remote.tables['timer_sessions'] = [
+        {..._timer('timer-1', 'task-1'), 'updated_at': _time(11)},
+        {
+          ..._timer('timer-2', 'task-2'),
+          'is_temporary': false,
+          'updated_at': _time(11),
+        },
+      ];
+      expect((await executor.reconcile()).succeeded, isTrue);
+      expect(await savedKinds(), {'timer-1': true, 'timer-2': false});
+      expect(await database.select(database.syncOperations).get(), isEmpty);
+    },
+  );
+
+  test(
     'empty device restores parent-child graph without enqueuing uploads',
     () async {
       remote.tables.addAll(_fullSnapshot());

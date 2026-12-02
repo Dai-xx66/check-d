@@ -42,10 +42,9 @@ class TaskRepository {
   /// [getUnfinishedTimers] or [watchUnfinishedTimers] instead.
   Future<List<TimerSessionEntry>> getUnfinishedTimers() async {
     final rows =
-        await (_database.select(_database.timerSessionRecords)
+        await (_taskTimerSessions()
               ..where(
                 (row) =>
-                    row.userId.equals(_userId) &
                     row.state.equals(TimerSessionStatus.finished.name).not(),
               )
               ..orderBy([(row) => OrderingTerm.desc(row.startedAt)]))
@@ -54,12 +53,8 @@ class TaskRepository {
   }
 
   Stream<List<TimerSessionEntry>> watchUnfinishedTimers() async* {
-    final query = _database.select(_database.timerSessionRecords)
-      ..where(
-        (row) =>
-            row.userId.equals(_userId) &
-            row.state.equals(TimerSessionStatus.finished.name).not(),
-      )
+    final query = _taskTimerSessions()
+      ..where((row) => row.state.equals(TimerSessionStatus.finished.name).not())
       ..orderBy([(row) => OrderingTerm.desc(row.startedAt)]);
     yield _latestUnfinishedByTask(await query.get());
     yield* query.watch().map(_latestUnfinishedByTask);
@@ -246,8 +241,7 @@ class TaskRepository {
   }
 
   Stream<TaskTimerState> watchTimerState(String? taskId, DateTime date) {
-    final query = _database.select(_database.timerSessionRecords)
-      ..where((row) => row.userId.equals(_userId));
+    final query = _taskTimerSessions();
     if (taskId != null) query.where((row) => row.taskId.equals(taskId));
     query.orderBy([(row) => OrderingTerm.desc(row.startedAt)]);
     return query.watch().map(
@@ -327,9 +321,8 @@ class TaskRepository {
             ))
             .get();
     final sessions =
-        await (_database.select(_database.timerSessionRecords)..where(
+        await (_taskTimerSessions()..where(
               (row) =>
-                  row.userId.equals(_userId) &
                   row.startedAt.isSmallerThanValue(monthEnd.toUtc()) &
                   (row.endedAt.isNull() |
                       row.endedAt.isBiggerOrEqualValue(monthStart.toUtc())),
@@ -1302,9 +1295,14 @@ class TaskRepository {
     return task;
   }
 
+  SimpleSelectStatement<$TimerSessionRecordsTable, TimerSessionRecord>
+  _taskTimerSessions() => _database.select(
+    _database.timerSessionRecords,
+  )..where((row) => row.userId.equals(_userId) & row.isTemporary.equals(false));
+
   Future<TimerSessionRecord?> _latestTimerSession(String taskId) {
-    final query = _database.select(_database.timerSessionRecords)
-      ..where((row) => row.taskId.equals(taskId) & row.userId.equals(_userId))
+    final query = _taskTimerSessions()
+      ..where((row) => row.taskId.equals(taskId))
       ..orderBy([(row) => OrderingTerm.desc(row.startedAt)])
       ..limit(1);
     return query.getSingleOrNull();
@@ -1433,9 +1431,7 @@ class TaskRepository {
     DateTime nowUtc,
   ) async {
     final sessions =
-        await (_database.select(_database.timerSessionRecords)..where(
-              (row) => row.taskId.equals(taskId) & row.userId.equals(_userId),
-            ))
+        await (_taskTimerSessions()..where((row) => row.taskId.equals(taskId)))
             .get();
     final key = localDateKey(day);
     return sessions
@@ -1485,9 +1481,7 @@ class TaskRepository {
     int durationSeconds = 0,
   }) async {
     final session =
-        await (_database.select(_database.timerSessionRecords)..where(
-              (row) => row.id.equals(sessionId) & row.userId.equals(_userId),
-            ))
+        await (_taskTimerSessions()..where((row) => row.id.equals(sessionId)))
             .getSingle();
     return _syncQueue.enqueue(
       entityType: 'timer_sessions',

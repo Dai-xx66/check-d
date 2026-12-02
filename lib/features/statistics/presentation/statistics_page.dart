@@ -404,51 +404,23 @@ class _ReportContent extends StatelessWidget {
       if (report.focusSeconds == 0)
         _StatisticsEmptyState(period: period)
       else
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final trend = _Panel(
-              title: period.trendTitle,
-              subtitle: _trendSubtitle(period),
-              child: StatisticsTrendChart(report: report, period: period),
-            );
-            final distribution = TagTimeBreakdown(
-              report: report,
-              title: period.distributionTitle,
-            );
-            if (constraints.maxWidth < 820) {
-              return Column(
-                children: [trend, const SizedBox(height: 16), distribution],
-              );
-            }
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(flex: 3, child: trend),
-                const SizedBox(width: 16),
-                Expanded(flex: 2, child: distribution),
-              ],
-            );
-          },
+        _ReportPanelPair(
+          leadingWeight: 3,
+          trailingWeight: 2,
+          leading: _Panel(
+            title: period.trendTitle,
+            subtitle: _trendSubtitle(period),
+            child: StatisticsTrendChart(report: report, period: period),
+          ),
+          trailing: TagTimeBreakdown(
+            report: report,
+            title: period.distributionTitle,
+          ),
         ),
       const SizedBox(height: 18),
-      LayoutBuilder(
-        builder: (context, constraints) {
-          final insight = _SmartSummaryCard(summary: report.smartSummary);
-          final tasks = _TaskPerformance(report: report);
-          if (constraints.maxWidth < 820) {
-            return Column(
-              children: [insight, const SizedBox(height: 16), tasks],
-            );
-          }
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: insight),
-              const SizedBox(width: 16),
-              Expanded(child: tasks),
-            ],
-          );
-        },
+      _ReportPanelPair(
+        leading: _SmartSummaryCard(summary: report.smartSummary),
+        trailing: _TaskPerformance(report: report),
       ),
     ],
   );
@@ -460,6 +432,44 @@ class _ReportContent extends StatelessWidget {
     StatisticsPeriod.year => '按月份汇总主动专注时长',
     StatisticsPeriod.day => '仅包含主动计时',
   };
+}
+
+class _ReportPanelPair extends StatelessWidget {
+  const _ReportPanelPair({
+    required this.leading,
+    required this.trailing,
+    this.leadingWeight = 1,
+    this.trailingWeight = 1,
+  });
+
+  final Widget leading;
+  final Widget trailing;
+  final double leadingWeight;
+  final double trailingWeight;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth < 820) {
+        return Column(
+          children: [leading, const SizedBox(height: 16), trailing],
+        );
+      }
+      // The table measures the laid-out cards, then stretches them to the row
+      // height. Chart builders do not have to provide intrinsic dimensions.
+      return Table(
+        defaultVerticalAlignment: TableCellVerticalAlignment.intrinsicHeight,
+        columnWidths: {
+          0: FlexColumnWidth(leadingWeight),
+          1: const FixedColumnWidth(16),
+          2: FlexColumnWidth(trailingWeight),
+        },
+        children: [
+          TableRow(children: [leading, const SizedBox.shrink(), trailing]),
+        ],
+      );
+    },
+  );
 }
 
 class _SummaryCards extends StatelessWidget {

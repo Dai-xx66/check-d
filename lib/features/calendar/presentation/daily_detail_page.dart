@@ -4,11 +4,16 @@ import 'package:intl/intl.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../shared/widgets/empty_state.dart';
+import '../../courses/application/course_providers.dart';
+import '../../courses/presentation/course_form_page.dart';
+import '../../schedule/application/day_schedule_providers.dart';
 import '../../statistics/presentation/tag_time_breakdown.dart';
 import '../../tasks/application/task_providers.dart';
 import '../../tasks/domain/task_models.dart';
 import '../../tasks/presentation/task_detail_page.dart';
 import '../../tasks/presentation/task_icon_picker.dart';
+import '../domain/calendar_models.dart';
+import '../domain/calendar_occurrence_builder.dart';
 
 class DailyDetailPage extends StatelessWidget {
   const DailyDetailPage({required this.date, super.key});
@@ -41,14 +46,35 @@ class DailyDetailPanel extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final month = DateTime(date.year, date.month);
     final monthValue = ref.watch(calendarMonthProvider(month));
-    return monthValue.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
-      error: (error, stackTrace) => const Center(child: Text('当天记录加载失败')),
-      data: (monthData) => _DailyContent(
-        date: date,
-        data: monthData.day(date),
-        showTitle: showTitle,
-      ),
+    final courseValue = ref.watch(coursesProvider);
+    final templateValue = ref.watch(scheduleTemplatesProvider);
+    final semesterValue = ref.watch(semestersProvider);
+    final overrideValue = ref.watch(dailyOverridesProvider(dateOnly(date)));
+    final values = [
+      monthValue,
+      courseValue,
+      templateValue,
+      semesterValue,
+      overrideValue,
+    ];
+    if (values.any((value) => value.hasError)) {
+      return const Center(child: Text('当天记录或课程加载失败，请稍后重试。'));
+    }
+    if (values.any((value) => value.isLoading || !value.hasValue)) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final courses = buildCourseOccurrencesForDate(
+      date: date,
+      courses: courseValue.requireValue,
+      overrides: overrideValue.requireValue,
+      templates: templateValue.requireValue,
+      semesters: semesterValue.requireValue,
+    );
+    return _DailyContent(
+      date: date,
+      data: monthValue.requireValue.day(date),
+      courses: courses,
+      showTitle: showTitle,
     );
   }
 }
@@ -57,11 +83,13 @@ class _DailyContent extends ConsumerWidget {
   const _DailyContent({
     required this.date,
     required this.data,
+    required this.courses,
     required this.showTitle,
   });
 
   final DateTime date;
   final CalendarDayData data;
+  final List<CalendarOccurrence> courses;
   final bool showTitle;
 
   @override
@@ -130,13 +158,23 @@ class _DailyContent extends ConsumerWidget {
         const SizedBox(height: 8),
         DailyTagTime(date: date, now: now),
         const SizedBox(height: 22),
-        if (data.tasks.isEmpty)
+        if (data.tasks.isEmpty && courses.isEmpty)
           const EmptyState(
             icon: Icons.event_available_outlined,
             title: '当天没有安排',
-            message: '这一天没有周期任务或单次事项。',
+            message: '这一天没有课程、周期任务或单次事项。',
           )
         else ...[
+          if (courses.isNotEmpty) ...[
+            _SectionTitle(title: '课程', count: courses.length),
+            const SizedBox(height: 10),
+            for (final course in courses)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _DailyCourseCard(occurrence: course),
+              ),
+            const SizedBox(height: 14),
+          ],
           _SectionTitle(title: '周期任务', count: longTermTasks.length),
           const SizedBox(height: 10),
           if (longTermTasks.isEmpty)
@@ -170,6 +208,62 @@ class _DailyContent extends ConsumerWidget {
             ),
         ],
       ],
+    );
+  }
+}
+
+class _DailyCourseCard extends StatelessWidget {
+  const _DailyCourseCard({required this.occurrence});
+
+  final CalendarOccurrence occurrence;
+
+  @override
+  Widget build(BuildContext context) {
+    String formatMinute(int value) =>
+        '${(value ~/ 60).toString().padLeft(2, '0')}:${(value % 60).toString().padLeft(2, '0')}';
+    final start = occurrence.startMinute;
+    final end = occurrence.endMinute;
+    final details = [
+      if (start != null && end != null)
+        '${formatMinute(start)}–${formatMinute(end)}',
+      if (occurrence.subtitle?.isNotEmpty ?? false) occurrence.subtitle!,
+    ].join(' · ');
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: occurrence.course == null
+            ? null
+            : () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      CourseFormPage(initialCourse: occurrence.course),
+                ),
+              ),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              Icon(Icons.school_outlined, color: Color(occurrence.colorValue)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      occurrence.title,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    if (details.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Text(details, style: TextStyle(color: AppColors.muted)),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

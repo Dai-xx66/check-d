@@ -15,6 +15,12 @@ if (keystorePropertiesFile.exists()) {
         keystoreProperties.load(it)
     }
 }
+// A fresh checkout can run debug builds without access to the release key.
+// Release builds must never silently fall back to the debug signing identity.
+val releaseSigningKeys = listOf("keyAlias", "keyPassword", "storeFile", "storePassword")
+val releaseSigningConfigured = releaseSigningKeys.all {
+    !keystoreProperties.getProperty(it).isNullOrBlank()
+}
 
 android {
     namespace = "com.daixx66.check_d"
@@ -43,22 +49,42 @@ android {
     }
 
     signingConfigs {
-    create("release") {
-        keyAlias = keystoreProperties["keyAlias"] as String
-        keyPassword = keystoreProperties["keyPassword"] as String
-        storeFile = file(keystoreProperties["storeFile"] as String)
-        storePassword = keystoreProperties["storePassword"] as String
+        create("release") {
+            if (releaseSigningConfigured) {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = if (releaseSigningConfigured) signingConfigs.getByName("release") else null
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
     }
 }
-buildTypes {
-    release {
-        signingConfig = signingConfigs.getByName("release")
-        proguardFiles(
-            getDefaultProguardFile("proguard-android-optimize.txt"),
-            "proguard-rules.pro",
-        )
+
+val pluginRegistrant = layout.projectDirectory.file(
+    "src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java",
+)
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst {
+        check(releaseSigningConfigured) {
+            "Release signing is not configured. Provide keyAlias, keyPassword, storeFile and storePassword in android/key.properties."
+        }
+        check(file(keystoreProperties.getProperty("storeFile")).isFile) {
+            "The configured release keystore file does not exist. Check android/key.properties."
+        }
+        check(pluginRegistrant.asFile.isFile) {
+            "Android plugin registration is missing. Run flutter pub get before building a release APK."
+        }
     }
-}
 }
 
 kotlin {
